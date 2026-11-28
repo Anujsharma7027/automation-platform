@@ -7,7 +7,7 @@ const USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
 const REQUEST_TIMEOUT_MS = 10_000;
 const IDENTITY_SCOPES = ['openid', 'email', 'profile'];
 
-interface GoogleUserInfo { sub?: string; email?: string; email_verified?: boolean; name?: string }
+interface GoogleUserInfo { sub?: string; email?: string; email_verified?: boolean; name?: string; picture?: string }
 
 /**
  * One Google OAuth client for every Google app. Apps request their own scopes and
@@ -56,6 +56,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
       externalAccountId: account.sub,
       email: account.email.trim().toLowerCase(),
       ...(account.name?.trim() ? { displayName: account.name.trim() } : {}),
+      ...(account.picture?.startsWith('https://') ? { avatarUrl: account.picture.slice(0, 1000) } : {}),
     };
   }
 

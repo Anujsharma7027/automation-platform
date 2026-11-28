@@ -1,6 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
+import { clearCache } from './request-cache';
 
 const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL ?? Constants.expoConfig?.extra?.apiUrl;
 const expoHost = Constants.expoConfig?.hostUri?.split(':')[0];
@@ -54,6 +55,7 @@ export async function saveTokens(tokens: Tokens) {
 
 export async function clearTokens() {
   accessToken = refreshToken = null;
+  clearCache();
   await Promise.all([remove(ACCESS_KEY), remove(REFRESH_KEY)]);
 }
 
@@ -136,6 +138,7 @@ export type ConnectedAccount = {
   id: string;
   provider: string;
   accountEmail: string;
+  avatarUrl?: string;
   displayName?: string;
   grantedScopes: string[];
   /** Apps this account has granted every permission for. */

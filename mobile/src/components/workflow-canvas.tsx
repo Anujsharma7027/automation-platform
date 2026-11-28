@@ -750,7 +750,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
   }, [drawerAnim]);
 
   const closeConfig = () => {
-    Animated.timing(configAnim, { toValue: 0, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start(({ finished }) => {
+    Animated.timing(configAnim, { toValue: 0, duration: 260, easing: Easing.bezier(0.4, 0, 1, 1), useNativeDriver: NATIVE }).start(({ finished }) => {
       if (finished) setConfigApp(null);
     });
   };
@@ -790,7 +790,8 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     if (!editNode || editNode.id !== a.id) setStepDrafts((current) => ({ ...current, [key]: { input: {} } }));
     closeDrawer();
     setTimeout(() => {
-      Animated.spring(configAnim, { toValue: 1, damping: 26, stiffness: 210, useNativeDriver: NATIVE }).start();
+      // Same motion as the app picker drawer.
+      Animated.spring(configAnim, { toValue: 1, damping: 26, stiffness: 210, mass: 0.85, useNativeDriver: NATIVE }).start();
     }, 270);
   };
 
@@ -987,26 +988,13 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     return { icon: 'lucide:move' as const, text: 'Drop on an app, a line, or a slot' };
   })();
 
-  // Press feedback: the card pops up with a little wiggle to say "I can move now".
+  // Selecting a card on touch; dragging is handled separately.
   const pressIn = (key: string) => {
     setSelected(key);
     setPressedKey(key);
-    press.setValue(0);
-    wiggle.setValue(0);
-    Animated.parallel([
-      Animated.spring(press, { toValue: 1, useNativeDriver: false, damping: 11, stiffness: 260 }),
-      Animated.sequence([
-        Animated.timing(wiggle, { toValue: -1, duration: 70, useNativeDriver: false }),
-        Animated.timing(wiggle, { toValue: 1, duration: 110, useNativeDriver: false }),
-        Animated.timing(wiggle, { toValue: 0, duration: 90, useNativeDriver: false }),
-      ]),
-    ]).start();
   };
-  const pressOut = () => {
-    Animated.spring(press, { toValue: 0, useNativeDriver: false, damping: 15, stiffness: 220 }).start(() =>
-      setPressedKey(null)
-    );
-  };
+  // Taps give no pop or wiggle; the selected border is the only feedback.
+  const pressOut = () => setPressedKey(null);
 
   const dragApi = useRef({ start: dragStart, move: dragMove, end: dragEnd });
   dragApi.current = { start: dragStart, move: dragMove, end: dragEnd };
@@ -1096,7 +1084,8 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     setConfigKey(key);
     setConfigApp(app(node.id) ?? node);
     configAnim.setValue(0);
-    Animated.spring(configAnim, { toValue: 1, damping: 26, stiffness: 210, useNativeDriver: NATIVE }).start();
+    // Same motion as the app picker drawer.
+    Animated.spring(configAnim, { toValue: 1, damping: 26, stiffness: 210, mass: 0.85, useNativeDriver: NATIVE }).start();
   };
 
   const updateStep = (key: string, draft: StepDraft, operationName?: string) => {
@@ -1381,22 +1370,14 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
                   accessibilityHint="Drag onto another app to reconnect it"
                   accessibilityLabel={n.label}
                   key={n.key}
+                  onPress={() => { if (!dragRef.current) openStepConfig(n.key); }}
                   onPressIn={() => pressIn(n.key)}
                   onPressOut={pressOut}
                   style={[
                     styles.node,
                     { left: p.x, top: p.y, backgroundColor: n.bg },
-                    isSel && !isDragged && [styles.nodeSelected, { borderColor: n.accent, shadowColor: n.accent }],
-                    pressedKey === n.key &&
-                    !isDragged && {
-                      shadowOpacity: press.interpolate({ inputRange: [0, 1], outputRange: [0.3, 0.45] }),
-                      shadowRadius: press.interpolate({ inputRange: [0, 1], outputRange: [12, 22] }),
-                      zIndex: 20,
-                      transform: [
-                        { scale: press.interpolate({ inputRange: [0, 1], outputRange: [1, 1.09] }) },
-                        { rotate: wiggle.interpolate({ inputRange: [-1, 1], outputRange: ['-3deg', '3deg'] }) },
-                      ],
-                    },
+                    isSel && !isDragged && [styles.nodeSelected, { borderColor: n.accent }],
+                    pressedKey === n.key && !isDragged && { zIndex: 20 },
                     isDragged && styles.nodePlaceholder,
                     isDrop && [styles.nodeDrop, { borderColor: n.accent, transform: [{ scale: dropPulse }] }],
                   ]}>
@@ -1596,12 +1577,6 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
             <IconifyIcon color="#8B8D87" name="lucide:x" size={14} />
           </Pressable> : null}
 
-          {selected && !configApp && !target && !dragKey && nodes.some((n) => n.key === selected) ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Edit selected step" onPress={() => openStepConfig(selected)} style={styles.editPill}>
-              <IconifyIcon color="#FFFFFF" name="lucide:pencil" size={14} />
-              <Text style={styles.editPillText}>{stepDrafts[selected]?.operation ? 'Edit step' : 'Set up step'}</Text>
-            </Pressable>
-          ) : null}
 
           {dragKey
             ? (() => {
@@ -1794,14 +1769,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   nodeLabel: { marginTop: 6, fontSize: 11, fontWeight: '700', color: '#1B1C1E', letterSpacing: -0.2 },
-  nodeDrop: { borderWidth: 2, borderStyle: 'dashed', shadowOpacity: 0.16, shadowRadius: 18, elevation: 10 },
-  nodeSelected: {
-    borderWidth: 1,
-    shadowOpacity: 0.35,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 8,
-  },
+  nodeDrop: { borderWidth: 2, borderStyle: 'dashed' },
+  nodeSelected: { borderWidth: 1.5 },
   insertDot: {
     position: 'absolute',
     width: 18,
@@ -1863,12 +1832,8 @@ const styles = StyleSheet.create({
   connectChipText: { fontSize: 9, fontWeight: '700', color: '#FFFFFF', letterSpacing: 0.1 },
   ghost: {
     borderWidth: 1.5,
-    shadowColor: '#14161A',
-    shadowOpacity: 0.24,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 16 },
-    elevation: 18,
     zIndex: 200,
+    elevation: 0,
   },
   dragHint: {
     position: 'absolute',

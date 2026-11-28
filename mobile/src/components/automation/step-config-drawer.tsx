@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Children, createContext, isValidElement, ReactElement, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Animated, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  ActivityIndicator, Animated, BackHandler, Easing, PanResponder, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Linking from 'expo-linking';
@@ -9,7 +9,26 @@ import * as WebBrowser from 'expo-web-browser';
 import {
   ConnectedAccount, connectionsApi, FieldDefinition, IntegrationApp, integrationsApi, OperationDefinition,
 } from '@/auth/auth-api';
+import { Image } from 'expo-image';
 import { IconifyIcon } from '@/components/iconify-icon';
+import { cached, invalidateCached, peekCached } from '@/auth/request-cache';
+import { useAuth } from '@/auth/auth-context';
+import * as SecureStore from 'expo-secure-store';
+
+/** Remembers the account last chosen per provider, so new steps start with it selected. */
+const lastAccountKey = (provider: string) => `taskvyn.last-account.${provider.replace(/[^a-zA-Z0-9._-]/g, '')}`;
+async function readLastAccount(provider: string): Promise<string | null> {
+  try {
+    if (Platform.OS === 'web') return typeof localStorage === 'undefined' ? null : localStorage.getItem(lastAccountKey(provider));
+    return await SecureStore.getItemAsync(lastAccountKey(provider));
+  } catch { return null; }
+}
+function rememberLastAccount(provider: string, connectionId: string) {
+  try {
+    if (Platform.OS === 'web') { if (typeof localStorage !== 'undefined') localStorage.setItem(lastAccountKey(provider), connectionId); return; }
+    void SecureStore.setItemAsync(lastAccountKey(provider), connectionId).catch(() => undefined);
+  } catch { /* Remembering is best-effort. */ }
+}
 
 /** Configuration of one canvas node. Saved into the workflow on publish. */
 export type StepDraft = {
@@ -35,13 +54,64 @@ type Props = {
   onChangeApp: () => void;
 };
 
+const PAGES = ['Event', 'Configure', 'Test'] as const;
+
 export function StepConfigDrawer({ app, role, stepNumber, value, sources, anim, onChange, onClose, onChangeApp }: Props) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const [tab, setTab] = useState<'Setup' | 'Test'>('Setup');
+  const [page, setPage] = useState(0);
   const [catalog, setCatalog] = useState<IntegrationApp | null | undefined>(undefined);
   const [catalogError, setCatalogError] = useState('');
-  const [operationsOpen, setOperationsOpen] = useState(!value.operation);
+  const slide = useRef(new Animated.Value(1)).current;
+  // Pull the top of the sheet down to dismiss, like the other drawers.
+  const drag = useRef(new Animated.Value(0)).current;
+  const dragPan = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx),
+    onPanResponderMove: (_, g) => drag.setValue(Math.max(0, g.dy)),
+    onPanResponderRelease: (_, g) => {
+      if (g.dy > 120 || g.vy > 0.9) {
+        Animated.timing(drag, { toValue: height, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: Platform.OS !== 'web' }).start(() => onClose());
+      } else {
+        Animated.spring(drag, { toValue: 0, damping: 22, stiffness: 260, useNativeDriver: Platform.OS !== 'web' }).start();
+      }
+    },
+    onPanResponderTerminate: () => Animated.spring(drag, { toValue: 0, damping: 22, stiffness: 260, useNativeDriver: Platform.OS !== 'web' }).start(),
+  }), [drag, height, onClose]);
+  const [menu, setMenu] = useState<'event' | 'account' | null>(null);
+  const [fieldMenu, setFieldMenu] = useState<string | null>(null);
+  const [picker, setPickerState] = useState<PickerEntry | null>(null);
+  const pickerSlide = useRef(new Animated.Value(0)).current;
+  const setPicker = useCallback((entry: PickerEntry | null, id: string) => {
+    setPickerState((current) => (entry ? entry : current?.id === id ? null : current));
+  }, []);
+  const pickerOpen = Boolean(picker);
+  useEffect(() => {
+    pickerSlide.setValue(0);
+    Animated.timing(pickerSlide, { toValue: 1, duration: 240, easing: Easing.bezier(0.22, 1, 0.36, 1), useNativeDriver: Platform.OS !== 'web' }).start();
+  }, [pickerOpen, pickerSlide]);
+  // Separates the fixed top from content once a page scrolls under it.
+  const [scrolled, setScrolled] = useState(false);
+  const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const next = event.nativeEvent.contentOffset.y > 4;
+    if (next !== scrolled) setScrolled(next);
+  };
+  const toggleMenu = (next: 'event' | 'account') => setMenu((current) => (current === next ? null : next));
+
+  // Phone back: close an open dropdown first, otherwise close the drawer.
+  const backRef = useRef(() => true);
+  backRef.current = () => {
+    if (picker) picker.onClose();
+    else if (menu) setMenu(null);
+    else if (fieldMenu) setFieldMenu(null);
+    else if (page > 0) goTo(page - 1);
+    else onClose();
+    return true;
+  };
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => backRef.current());
+    return () => sub.remove();
+  }, []);
+  const direction = useRef(1);
 
   useEffect(() => {
     let alive = true;
@@ -55,112 +125,246 @@ export function StepConfigDrawer({ app, role, stepNumber, value, sources, anim, 
   const operation = operations.find((item) => item.key === value.operation);
   const missingRequired = operation?.inputFields.some((field) => field.required && isBlank(value.input[field.key])) ?? true;
   const needsAccount = catalog?.auth.type === 'oauth2';
-  const ready = Boolean(operation) && (!needsAccount || Boolean(value.connectionId)) && !missingRequired;
+  const eventReady = Boolean(operation) && (!needsAccount || Boolean(value.connectionId));
+  const ready = eventReady && !missingRequired;
+  const canContinue = page === 0 ? eventReady : page === 1 ? ready : true;
 
   const update = (patch: Partial<StepDraft>) => onChange({ ...value, ...patch }, (patch.operation ? operations.find((item) => item.key === patch.operation) : operation)?.name);
 
+  const goTo = (next: number) => {
+    direction.current = next > page ? 1 : -1;
+    setScrolled(false);
+    setMenu(null);
+    setFieldMenu(null);
+    slide.setValue(0);
+    setPage(next);
+    Animated.spring(slide, { toValue: 1, damping: 24, stiffness: 260, mass: 0.8, useNativeDriver: Platform.OS !== 'web' }).start();
+  };
+  const primary = () => (page < PAGES.length - 1 ? goTo(page + 1) : onClose());
+
   const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [height, 0] });
+  // Same scrim and fade as the app picker drawer.
   const scrimOpacity = anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] });
+  const sheetOpacity = anim.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0.96, 1, 1] });
+  const pageStyle = {
+    opacity: slide,
+    transform: [{ translateX: slide.interpolate({ inputRange: [0, 1], outputRange: [28 * direction.current, 0] }) }],
+  };
 
-  return <View style={styles.layer}>
+  const roleWord = role === 'trigger' ? 'Trigger' : 'Action';
+
+  return <PickerContext.Provider value={setPicker}><View style={styles.layer}>
     <Animated.View style={[styles.scrim, { opacity: scrimOpacity }]}><Pressable accessibilityLabel="Close configuration" onPress={onClose} style={{ flex: 1 }} /></Animated.View>
-    <Animated.View style={[styles.drawer, { paddingBottom: Math.max(insets.bottom, 16), transform: [{ translateY }] }]}>
-      <View style={styles.header}>
-        <View style={[styles.icon, { backgroundColor: app.bg }]}><IconifyIcon name={app.icon} size={24} /></View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.eyebrow}>STEP {stepNumber} · {role === 'trigger' ? 'TRIGGER' : 'ACTION'}</Text>
-          <Text numberOfLines={1} style={styles.title}>{operation?.name ?? (role === 'trigger' ? 'Select the event' : 'Select the action')}</Text>
+    <Animated.View style={[styles.drawer, { paddingBottom: Math.max(insets.bottom, 18), opacity: sheetOpacity, transform: [{ translateY }, { translateY: drag }] }]}>
+      {picker ? <Animated.View style={{ flex: 1, opacity: pickerSlide, transform: [{ translateX: pickerSlide.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) }] }}>
+        <View {...dragPan.panHandlers} style={styles.grabberArea}><View style={styles.grabber} /></View>
+        <PickerPage entry={picker} key={picker.id} />
+      </Animated.View> : null}
+      {/* Kept mounted (only hidden) while picking so field state survives. */}
+      <Animated.View style={[{ flex: 1 }, picker ? { display: 'none' } : { opacity: pickerSlide, transform: [{ translateX: pickerSlide.interpolate({ inputRange: [0, 1], outputRange: [-24, 0] }) }] }]}>
+      <View {...dragPan.panHandlers} style={[styles.head, scrolled && styles.headScrolled]}>
+      <View style={styles.grabber} />
+      <View style={styles.topBar}>
+        {page > 0 ? <Pressable accessibilityLabel="Back" hitSlop={8} onPress={() => goTo(page - 1)} style={({ pressed }) => [styles.roundBtn, pressed && styles.pressed]}>
+          <IconifyIcon color="#141518" name="lucide:chevron-left" size={20} />
+        </Pressable> : <View style={styles.roundSpacer} />}
+        <View accessibilityLabel={`Workflow step ${stepNumber}, page ${page + 1} of 3`} style={styles.progress}>
+          {PAGES.map((label, index) => <View key={label} style={[styles.progressBar, index <= page && styles.progressBarOn, index === page && styles.progressBarCurrent]} />)}
         </View>
-        <Pressable accessibilityLabel="Close configuration" onPress={onClose} style={styles.closeBtn}><IconifyIcon color="#1B1C1E" name="lucide:x" size={20} /></Pressable>
-      </View>
-      <View style={styles.tabs}>
-        {(['Setup', 'Test'] as const).map((item) => <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: tab === item }} onPress={() => setTab(item)} style={[styles.tab, tab === item && styles.tabActive]}><Text style={[styles.tabText, tab === item && styles.tabTextActive]}>{item}</Text></Pressable>)}
+        <Pressable accessibilityLabel="Close configuration" hitSlop={8} onPress={onClose} style={({ pressed }) => [styles.roundBtn, pressed && styles.pressed]}>
+          <IconifyIcon color="#141518" name="lucide:x" size={18} />
+        </Pressable>
       </View>
 
-      {catalog === undefined && !catalogError ? <View style={styles.center}><ActivityIndicator color="#555850" /></View> : null}
-      {catalogError ? <View style={styles.content}><Text style={styles.error}>{catalogError}</Text></View> : null}
-      {catalog === null ? <View style={styles.content}>
-        <AppRow app={app} onChangeApp={onChangeApp} />
-        <Text style={styles.hint}>{app.label} isn’t available for automations yet. Choose a supported app such as Gmail, Google Sheets, Google Calendar, Google Drive or Google Forms.</Text>
+      <View style={styles.hero}>
+        <IconifyIcon name={app.icon} size={36} />
+        {catalog === null ? <Text style={styles.title}>{app.label} isn’t supported yet</Text> : null}
+      </View>
+      </View>
+
+      {catalog === undefined && !catalogError ? <View style={styles.center}><ActivityIndicator color="#141518" /></View> : null}
+      {catalogError ? <View style={styles.center}><Text style={[styles.error, { textAlign: 'center' }]}>{catalogError}</Text></View> : null}
+      {catalog === null ? <View style={styles.center}>
+        <Text style={[styles.hint, { textAlign: 'center' }]}>Gmail, Google Sheets, Google Calendar, Google Drive and Google Forms are available today.</Text>
+        <Pressable accessibilityRole="button" onPress={onChangeApp} style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
+          <Text style={styles.secondaryText}>Choose another app</Text>
+        </Pressable>
       </View> : null}
 
-      {catalog && tab === 'Setup' ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <AppRow app={app} onChangeApp={onChangeApp} />
+      {catalog ? <Animated.View style={[{ flex: 1 }, pageStyle]}>
+        {page === 0 ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" onScroll={onScroll} scrollEventThrottle={32} showsVerticalScrollIndicator={false}>
+          <SectionLabel text={role === 'trigger' ? 'Trigger event' : 'Action event'} />
+          <Dropdown
+            onToggle={() => toggleMenu('event')}
+            open={menu === 'event'}
+            placeholder={role === 'trigger' ? 'Choose a trigger event' : 'Choose an action'}
+            sheetTitle={role === 'trigger' ? 'Trigger event' : 'Action'}
+            title={operation?.name}>
+            {operations.map((item) => <MenuRow key={item.key} hint={item.description} label={item.name} selected={item.key === value.operation}
+              onPress={() => {
+                if (item.key !== value.operation) update({ operation: item.key, input: defaults(item.inputFields), sample: item.sample });
+                // Guide straight to the next choice.
+                setMenu(null);
+              }} />)}
+          </Dropdown>
+          {needsAccount && catalog.auth.type === 'oauth2' ? <>
+            <SectionLabel text={`${catalog.name} account`} />
+            <AccountPicker appKey={catalog.key} appName={catalog.name} open={menu === 'account'} provider={catalog.auth.provider}
+              value={value.connectionId} onToggle={() => toggleMenu('account')}
+              onChange={(connectionId) => { update({ connectionId }); setMenu(null); }} />
+          </> : null}
+        </ScrollView> : null}
 
-        <Text style={styles.label}>{role === 'trigger' ? 'TRIGGER EVENT' : 'ACTION EVENT'} <Text style={styles.required}>*</Text></Text>
-        <Text style={styles.hint}>{role === 'trigger' ? 'Choose what starts this workflow.' : 'Choose what this step does.'}</Text>
-        <Pressable accessibilityRole="button" onPress={() => setOperationsOpen((open) => !open)} style={styles.select}>
-          <Text style={[styles.selectText, !operation && styles.placeholder]}>{operation?.name ?? 'Select an event'}</Text>
-          <IconifyIcon color="#747771" name={operationsOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'} size={17} />
+        {page === 1 && operation ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" onScroll={onScroll} scrollEventThrottle={32} showsVerticalScrollIndicator={false}>
+          {operation.inputFields.length === 0 ? <View style={styles.empty}>
+            <View style={styles.emptyIcon}><IconifyIcon color="#21825B" name="lucide:check" size={20} /></View>
+            <Text style={styles.emptyTitle}>Nothing to configure</Text>
+            <Text style={styles.emptyText}>This {roleWord.toLowerCase()} works as is. Continue to test it.</Text>
+          </View> : operation.inputFields.map((field) => <FieldInput key={field.key} appKey={catalog.key} field={field} connectionId={value.connectionId} input={value.input}
+            sources={role === 'action' ? sources : []} value={value.input[field.key]} onChange={(next) => update({ input: { ...value.input, [field.key]: next } })}
+            open={fieldMenu === field.key} onToggle={() => setFieldMenu((current) => (current === field.key ? null : field.key))} />)}
+        </ScrollView> : null}
+
+        {page === 2 ? <TestPanel app={catalog} onScroll={onScroll} role={role} draft={value} ready={ready} onSample={(sample) => update({ sample })} /> : null}
+      </Animated.View> : null}
+
+      {catalog ? <View style={styles.footer}>
+        <Pressable accessibilityRole="button" disabled={!canContinue} onPress={primary}
+          style={({ pressed }) => [styles.primaryBtn, !canContinue && styles.primaryDisabled, pressed && canContinue && styles.pressed]}>
+          <Text style={[styles.primaryText, !canContinue && styles.primaryTextDisabled]}>
+            {page === 2 ? 'Done' : canContinue ? 'Continue' : page === 0 ? (operation ? 'Choose an account' : 'Choose an event') : 'Fill in the required fields'}
+          </Text>
+          {canContinue ? <IconifyIcon color="#FFFFFF" name={page === 2 ? 'lucide:check' : 'lucide:arrow-right'} size={17} /> : null}
         </Pressable>
-        {operationsOpen ? <View style={styles.options}>{operations.map((item) => <Pressable key={item.key} accessibilityRole="radio" accessibilityState={{ selected: item.key === value.operation }} onPress={() => {
-          update({ operation: item.key, input: defaults(item.inputFields), sample: item.sample });
-          setOperationsOpen(false);
-        }} style={[styles.option, item.key === value.operation && styles.optionSelected]}>
-          <Radio selected={item.key === value.operation} />
-          <View style={{ flex: 1 }}><Text style={styles.optionText}>{item.name}</Text><Text style={styles.optionHint}>{item.description}</Text></View>
-        </Pressable>)}</View> : <View style={{ height: 20 }} />}
-
-        {needsAccount && catalog.auth.type === 'oauth2' ? <>
-          <Text style={styles.label}>ACCOUNT <Text style={styles.required}>*</Text></Text>
-          <AccountPicker appKey={catalog.key} appName={catalog.name} provider={catalog.auth.provider} value={value.connectionId} onChange={(connectionId) => update({ connectionId })} />
-        </> : null}
-
-        {operation ? <>
-          <Text style={[styles.label, { marginTop: 22 }]}>{role === 'trigger' ? 'TRIGGER SETTINGS' : 'FIELDS'}</Text>
-          {operation.inputFields.length === 0 ? <Text style={styles.hint}>No settings needed.</Text> : null}
-          {operation.inputFields.map((field) => <FieldInput key={field.key} appKey={catalog.key} field={field} connectionId={value.connectionId} input={value.input}
-            sources={role === 'action' ? sources : []} value={value.input[field.key]} onChange={(next) => update({ input: { ...value.input, [field.key]: next } })} />)}
-        </> : null}
-      </ScrollView> : null}
-
-      {catalog && tab === 'Test' ? <TestPanel app={catalog} role={role} draft={value} ready={ready} onSample={(sample) => update({ sample })} /> : null}
-
-      <View style={styles.footer}>
-        <Pressable accessibilityRole="button" disabled={!ready} onPress={onClose} style={[styles.continue, !ready && styles.continueDisabled]}>
-          <Text style={styles.continueText}>{ready ? 'Done' : 'Complete the required fields'}</Text>
-          {ready ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={17} /> : null}
-        </Pressable>
-      </View>
+      </View> : null}
+      </Animated.View>
     </Animated.View>
+  </View></PickerContext.Provider>;
+}
+
+function SectionLabel({ text }: { text: string }) {
+  return <Text style={styles.label}>{text}</Text>;
+}
+
+const SEARCH_THRESHOLD = 8;
+
+type PickerEntry = { id: string; title: string; rows: ReactElement<{ label?: string; hint?: string }>[]; onClose: () => void };
+/** Lets a select field show its choices as a page of the drawer itself. */
+const PickerContext = createContext<(entry: PickerEntry | null, id: string) => void>(() => undefined);
+let pickerIds = 0;
+
+/** Select field; its choices open as a full page inside the drawer. */
+function Dropdown({ title, subtitle, placeholder, leading, open, onToggle, disabled, children, sheetTitle }: {
+  title?: string; subtitle?: string; placeholder: string; leading?: ReactNode; open: boolean;
+  onToggle: () => void; disabled?: boolean; children: ReactNode; sheetTitle?: string;
+}) {
+  const setPicker = useContext(PickerContext);
+  const id = useRef(`picker-${(pickerIds += 1)}`).current;
+  const rows = Children.toArray(children).filter(isValidElement) as PickerEntry['rows'];
+  const latest = useRef({ rows, onToggle });
+  latest.current = { rows, onToggle };
+  // Changes only when what the list shows changes, so updates never loop.
+  const signature = rows.map((row) => `${String(row.key)}:${row.props.label ?? ''}:${String((row.props as { selected?: boolean }).selected)}:${String((row.props as { disabled?: boolean }).disabled)}`).join('|');
+
+  useEffect(() => {
+    if (open) setPicker({ id, title: sheetTitle ?? placeholder, rows: latest.current.rows, onClose: () => latest.current.onToggle() }, id);
+    else setPicker(null, id);
+  }, [open, signature, sheetTitle, placeholder, id, setPicker]);
+  useEffect(() => () => setPicker(null, id), [id, setPicker]);
+
+  return <Pressable accessibilityRole="button" accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={onToggle}
+    style={({ pressed }) => [styles.select, pressed && styles.pressed]}>
+    {leading}
+    <View style={{ flex: 1 }}>
+      <Text numberOfLines={1} style={[styles.selectTitle, !title && styles.selectPlaceholder]}>{title ?? placeholder}</Text>
+      {title && subtitle ? <Text numberOfLines={1} style={styles.selectSub}>{subtitle}</Text> : null}
+    </View>
+    <IconifyIcon color="#8A8B87" name="lucide:chevron-right" size={17} />
+  </Pressable>;
+}
+
+/** The choices page that replaces the drawer content while a field is being picked. */
+function PickerPage({ entry }: { entry: PickerEntry }) {
+  const [query, setQuery] = useState('');
+  const searchable = entry.rows.length > SEARCH_THRESHOLD;
+  const needle = query.trim().toLowerCase();
+  const shown = needle
+    ? entry.rows.filter((row) => `${row.props.label ?? ''} ${row.props.hint ?? ''}`.toLowerCase().includes(needle))
+    : entry.rows;
+  return <View style={{ flex: 1 }}>
+    <View style={styles.pickerHead}>
+      <Pressable accessibilityLabel="Back" hitSlop={8} onPress={entry.onClose} style={({ pressed }) => [styles.roundBtn, pressed && styles.pressed]}>
+        <IconifyIcon color="#141518" name="lucide:chevron-left" size={20} />
+      </Pressable>
+      <Text numberOfLines={1} style={styles.pickerTitle}>{entry.title}</Text>
+      <View style={styles.roundSpacer} />
+    </View>
+    {searchable ? <View style={styles.search}>
+      <IconifyIcon color="#9A9B97" name="lucide:search" size={16} />
+      <TextInput autoCapitalize="none" autoCorrect={false} onChangeText={setQuery} placeholder="Search"
+        placeholderTextColor="#A3A5A0" style={styles.searchInput} value={query} />
+      {query ? <Pressable accessibilityLabel="Clear search" hitSlop={8} onPress={() => setQuery('')}>
+        <IconifyIcon color="#9A9B97" name="lucide:circle-x" size={16} />
+      </Pressable> : null}
+    </View> : null}
+    <ScrollView contentContainerStyle={styles.pickerList} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      {shown.length ? shown : <Text style={styles.pickerEmpty}>{needle ? `No results for “${query.trim()}”` : 'Nothing here yet.'}</Text>}
+    </ScrollView>
   </View>;
 }
 
-function AppRow({ app, onChangeApp }: { app: Props['app']; onChangeApp: () => void }) {
-  return <>
-    <Text style={styles.label}>APP</Text>
-    <View style={styles.appRow}>
-      <View style={[styles.smallIcon, { backgroundColor: app.bg }]}><IconifyIcon name={app.icon} size={20} /></View>
-      <Text style={styles.appName}>{app.label}</Text>
-      <Pressable accessibilityRole="button" onPress={onChangeApp}><Text style={styles.change}>Change</Text></Pressable>
+function MenuRow({ label, hint, selected, onPress, leading, disabled, warning }: {
+  label: string; hint?: string; selected?: boolean; onPress: () => void; leading?: ReactNode; disabled?: boolean; warning?: string;
+}) {
+  return <Pressable accessibilityRole="menuitem" accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.menuRow, selected && styles.menuRowOn, pressed && styles.menuRowPressed, disabled && styles.accountDisabled]}>
+    {leading}
+    <View style={{ flex: 1 }}>
+      <Text numberOfLines={1} style={[styles.menuLabel, selected && styles.menuLabelOn]}>{label}</Text>
+      {hint ? <Text numberOfLines={1} style={styles.menuHint}>{hint}</Text> : null}
+      {warning ? <Text style={styles.warning}>{warning}</Text> : null}
     </View>
-  </>;
+    {selected ? <IconifyIcon color="#141518" name="lucide:check" size={17} /> : null}
+  </Pressable>;
 }
 
-function Radio({ selected }: { selected: boolean }) {
-  return <View style={[styles.radioOuter, selected && styles.radioOuterSelected]}>{selected ? <View style={styles.radioInner} /> : null}</View>;
+function Avatar({ text, uri }: { text: string; uri?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (uri && !failed) return <Image accessibilityIgnoresInvertColors contentFit="cover" onError={() => setFailed(true)} source={{ uri }} style={styles.avatar} transition={120} />;
+  return <View style={styles.avatar}><Text style={styles.avatarText}>{text.slice(0, 1).toUpperCase()}</Text></View>;
 }
+
+function Check({ selected }: { selected: boolean }) {
+  return <View style={[styles.check, selected && styles.checkOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={12} /> : null}</View>;
+}
+
 
 /** Lists every account of the provider; users may connect as many accounts as they like. */
-function AccountPicker({ appKey, appName, provider, value, onChange }: { appKey: string; appName: string; provider: string; value?: string; onChange: (id: string | undefined) => void }) {
-  const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
-  const [loading, setLoading] = useState(true);
+function AccountPicker({ appKey, appName, provider, value, onChange, open, onToggle }: {
+  appKey: string; appName: string; provider: string; value?: string; onChange: (id: string | undefined) => void; open: boolean; onToggle: () => void;
+}) {
+  const { user } = useAuth();
+  const cacheKey = `accounts:${appKey}`;
+  const initial = peekCached<ConnectedAccount[]>(cacheKey);
+  const [accounts, setAccounts] = useState<ConnectedAccount[]>(initial ?? []);
+  const [loading, setLoading] = useState(!initial);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [isError, setIsError] = useState(false);
 
-  const load = useCallback(() => connectionsApi.list({ app: appKey }).then((result) => {
+  const load = useCallback(() => cached(cacheKey, () => connectionsApi.list({ app: appKey }), { force: true }).then((result) => {
     setAccounts(result);
     return result;
   }).catch((error: unknown) => {
     setIsError(true);
     setMessage(error instanceof Error ? error.message : 'Could not load accounts.');
     return null;
-  }).finally(() => setLoading(false)), [appKey]);
+  }).finally(() => setLoading(false)), [appKey, cacheKey]);
 
   useEffect(() => {
     let alive = true;
-    connectionsApi.list({ app: appKey })
+    // Served from cache when fresh; one shared request otherwise.
+    cached(cacheKey, () => connectionsApi.list({ app: appKey }))
       .then((result) => { if (alive) setAccounts(result); })
       .catch((error: unknown) => {
         if (!alive) return;
@@ -169,7 +373,33 @@ function AccountPicker({ appKey, appName, provider, value, onChange }: { appKey:
       })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [appKey]);
+  }, [appKey, cacheKey]);
+
+  const choose = useCallback((id: string) => {
+    rememberLastAccount(provider, id);
+    onChange(id);
+  }, [onChange, provider]);
+
+  // Start with an account already chosen: the last one used, else the signed-in
+  // user's own email, else the only/first usable account. "Choose an account" stays
+  // as the fallback when nothing usable exists.
+  const autoPicked = useRef(false);
+  const latestChange = useRef(onChange);
+  latestChange.current = onChange;
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => {
+    if (value || autoPicked.current || loading) return;
+    const usable = accounts.filter((a) => a.authorizedApps.includes(appKey) && a.status !== 'REVOKED' && a.status !== 'ERROR');
+    if (!usable.length) return;
+    autoPicked.current = true;
+    const email = user?.email?.toLowerCase();
+    void readLastAccount(provider).then((lastId) => {
+      if (!mountedRef.current) return;
+      const pick = usable.find((a) => a.id === lastId) ?? usable.find((a) => a.accountEmail.toLowerCase() === email) ?? usable[0];
+      latestChange.current(pick.id);
+    });
+  }, [accounts, appKey, loading, provider, user?.email, value]);
 
   const connect = async () => {
     if (busy) return;
@@ -183,8 +413,11 @@ function AccountPicker({ appKey, appName, provider, value, onChange }: { appKey:
       if (status === 'cancelled') { setMessage('Authorization was cancelled.'); return; }
       if (status === 'missing_permissions') throw new Error(`Please allow every permission ${appName} needs, then try again.`);
       if (status !== 'connected') throw new Error('The account could not be connected. Please try again.');
+      // A new account changes every app's list for this provider.
+      invalidateCached('accounts:');
+      invalidateCached(`options:${appKey}:`);
       await load();
-      if (typeof params.connectionId === 'string') onChange(params.connectionId);
+      if (typeof params.connectionId === 'string') choose(params.connectionId);
       setMessage('Account connected.');
     } catch (error) {
       setIsError(true);
@@ -196,60 +429,82 @@ function AccountPicker({ appKey, appName, provider, value, onChange }: { appKey:
 
   if (Platform.OS === 'web') return <Text style={styles.note}>Connect accounts from the Taskvyn Android or iOS app.</Text>;
 
+  const selected = accounts.find((account) => account.id === value);
   return <View>
-    {loading ? <View style={styles.row}><ActivityIndicator color="#555850" size="small" /><Text style={styles.note}>Loading accounts…</Text></View> : null}
-    {!loading && accounts.length === 0 ? <Text style={styles.hint}>Connect the account this step should use.</Text> : null}
-    {accounts.map((account) => {
-      const authorized = account.authorizedApps.includes(appKey);
-      const usable = authorized && account.status !== 'REVOKED' && account.status !== 'ERROR';
-      const selected = value === account.id;
-      return <Pressable key={account.id} accessibilityRole="radio" accessibilityState={{ selected, disabled: !usable }} disabled={!usable}
-        onPress={() => onChange(account.id)} style={[styles.account, selected && styles.accountSelected, !usable && styles.accountDisabled]}>
-        <Radio selected={selected} />
-        <View style={{ flex: 1 }}>
-          {account.displayName ? <Text style={styles.accountName}>{account.displayName}</Text> : null}
-          <Text selectable style={styles.accountEmail}>{account.accountEmail}</Text>
-          {!authorized ? <Text style={styles.warning}>Needs permission for {appName} — reconnect below.</Text> : null}
-          {account.status === 'REVOKED' || account.status === 'ERROR' ? <Text style={styles.warning}>Access was revoked — reconnect below.</Text> : null}
-        </View>
-      </Pressable>;
-    })}
-    <Pressable accessibilityRole="button" disabled={busy || loading} onPress={() => void connect()} style={[styles.connect, (busy || loading) && styles.connectDisabled]}>
-      {busy ? <ActivityIndicator color="#FFFFFF" size="small" /> : <IconifyIcon color="#FFFFFF" name="lucide:plus" size={16} />}
-      <Text style={styles.connectText}>{busy ? 'Waiting for authorization…' : accounts.length ? 'Connect another account / reconnect' : `Connect ${appName}`}</Text>
-    </Pressable>
+    <Dropdown
+      disabled={loading}
+      leading={selected ? <Avatar text={selected.displayName || selected.accountEmail} uri={selected.avatarUrl} /> : <View style={styles.addIcon}>
+        {loading ? <ActivityIndicator color="#141518" size="small" /> : <IconifyIcon color="#6B6D68" name="lucide:user-round" size={16} />}
+      </View>}
+      onToggle={onToggle}
+      open={open}
+      placeholder={loading ? 'Loading accounts…' : accounts.length ? 'Choose an account' : `Connect a ${appName} account`}
+      sheetTitle={`${appName} account`}
+      subtitle={selected?.displayName ? selected.accountEmail : undefined}
+      title={selected ? selected.displayName || selected.accountEmail : undefined}>
+      {accounts.map((account) => {
+        const authorized = account.authorizedApps.includes(appKey);
+        const revoked = account.status === 'REVOKED' || account.status === 'ERROR';
+        return <MenuRow key={account.id} disabled={!authorized || revoked} hint={account.displayName ? account.accountEmail : undefined}
+          label={account.displayName || account.accountEmail} leading={<Avatar text={account.displayName || account.accountEmail} uri={account.avatarUrl} />}
+          onPress={() => choose(account.id)} selected={value === account.id}
+          warning={!authorized ? `Needs ${appName} permission — reconnect` : revoked ? 'Access revoked — reconnect' : undefined} />;
+      })}
+      <MenuRow disabled={busy} label={busy ? 'Waiting for authorization…' : accounts.length ? 'Connect another account' : `Connect ${appName}`}
+        leading={<View style={styles.addIcon}>{busy ? <ActivityIndicator color="#141518" size="small" /> : <IconifyIcon color="#141518" name="lucide:plus" size={16} />}</View>}
+        onPress={() => void connect()} />
+    </Dropdown>
     {message ? <Text accessibilityRole="alert" style={[styles.message, isError && styles.error]}>{message}</Text> : null}
   </View>;
 }
 
-function FieldInput({ appKey, field, value, input, connectionId, sources, onChange }: {
+function FieldInput({ appKey, field, value, input, connectionId, sources, onChange, open = false, onToggle }: {
   appKey: string; field: FieldDefinition; value: unknown; input: Record<string, unknown>; connectionId?: string;
-  sources: MappingSource[]; onChange: (value: unknown) => void;
+  sources: MappingSource[]; onChange: (value: unknown) => void; open?: boolean; onToggle?: () => void;
 }) {
   const [focused, setFocused] = useState(false);
-  const [choices, setChoices] = useState<{ label: string; value: string }[] | null>(field.options ?? null);
+  // Options depend on the account and the step's other settings, never on this field's own value.
+  const dependsOn = useMemo(() => JSON.stringify(Object.entries(input).filter(([key]) => key !== field.key).sort(([a], [b]) => a.localeCompare(b))), [input, field.key]);
+  const optionsKey = field.dynamicOptions && connectionId ? `options:${appKey}:${field.dynamicOptions}:${connectionId}:${dependsOn}` : null;
+  const [choices, setChoices] = useState<{ label: string; value: string }[] | null>(
+    field.options ?? (optionsKey ? peekCached<{ label: string; value: string }[]>(optionsKey) ?? null : null));
   const [loadingChoices, setLoadingChoices] = useState(false);
   const [choiceError, setChoiceError] = useState('');
   const text = value === undefined || value === null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
 
-  const loadChoices = async () => {
-    if (!field.dynamicOptions) return;
+  // Ignore responses for settings the user has already changed.
+  const latestKey = useRef(optionsKey);
+  latestKey.current = optionsKey;
+  const loadChoices = async (force = false) => {
+    if (!field.dynamicOptions || !optionsKey) return;
+    const requestKey = optionsKey;
+    const loader = field.dynamicOptions;
+    const fresh = force ? undefined : peekCached<{ label: string; value: string }[]>(optionsKey);
+    if (fresh) { setChoices(fresh); return; }
     setLoadingChoices(true); setChoiceError('');
     try {
-      setChoices(await integrationsApi.options(appKey, field.dynamicOptions, connectionId, input));
+      const result = await cached(requestKey, () => integrationsApi.options(appKey, loader, connectionId, input), { force });
+      if (latestKey.current === requestKey) setChoices(result);
     } catch (error) {
-      setChoiceError(error instanceof Error ? error.message : 'Could not load choices.');
+      if (latestKey.current === requestKey) setChoiceError(error instanceof Error ? error.message : 'Could not load choices.');
     } finally {
-      setLoadingChoices(false);
+      if (latestKey.current === requestKey) setLoadingChoices(false);
     }
   };
+
+  // Load account-specific choices (Gmail labels, calendars, folders…) as soon as possible.
+  useEffect(() => {
+    if (optionsKey) void loadChoices();
+    else if (!field.options) setChoices(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [optionsKey]);
 
   const chips = useMemo(() => sources.flatMap((source) => Object.entries(source.sample)
     .filter(([, sample]) => sample === null || ['string', 'number', 'boolean'].includes(typeof sample))
     .slice(0, 30)
     .map(([key, sample]) => ({ token: `{{${source.prefix}.${key}}}`, label: `${source.label}: ${key}`, sample: String(sample ?? '') }))), [sources]);
 
-  return <View style={styles.field}>
+  return <View style={[styles.field, open && styles.fieldOpen]}>
     <Text style={styles.fieldLabel}>{field.label}{field.required ? <Text style={styles.required}> *</Text> : null}</Text>
     {field.helpText ? <Text style={styles.hint}>{field.helpText}</Text> : null}
 
@@ -257,16 +512,31 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
       <View style={[styles.toggle, value === true && styles.toggleOn]}><View style={[styles.knob, value === true && styles.knobOn]} /></View>
       <Text style={styles.selectText}>{value === true ? 'Yes' : 'No'}</Text>
     </Pressable> : <>
-      {field.type === 'select' && choices ? <View style={styles.choiceWrap}>{choices.map((choice) => <Pressable key={choice.value} accessibilityRole="radio" accessibilityState={{ selected: value === choice.value }}
-        onPress={() => onChange(choice.value)} style={[styles.choice, value === choice.value && styles.choiceSelected]}>
-        <Text style={[styles.choiceText, value === choice.value && styles.choiceTextSelected]}>{choice.label}</Text>
-      </Pressable>)}</View> : null}
-      {field.dynamicOptions ? <Pressable accessibilityRole="button" disabled={!connectionId || loadingChoices} onPress={() => void loadChoices()} style={styles.loadChoices}>
-        {loadingChoices ? <ActivityIndicator size="small" color="#555850" /> : <IconifyIcon color="#42454A" name="lucide:refresh-cw" size={13} />}
-        <Text style={styles.loadChoicesText}>{connectionId ? choices ? 'Reload choices' : 'Load choices from account' : 'Choose an account to load choices'}</Text>
-      </Pressable> : null}
-      {choiceError ? <Text style={[styles.message, styles.error]}>{choiceError}</Text> : null}
-      {field.type === 'select' && field.options && !field.dynamicOptions ? null : <TextInput
+      {field.type === 'select' ? <>
+        <Dropdown
+          disabled={!choices && !field.dynamicOptions}
+          leading={loadingChoices ? <ActivityIndicator color="#8A8B87" size="small" /> : undefined}
+          onToggle={() => {
+            if (!choices && field.dynamicOptions && connectionId && !loadingChoices) void loadChoices();
+            onToggle?.();
+          }}
+          open={open}
+          placeholder={loadingChoices ? 'Loading…' : !connectionId && field.dynamicOptions ? 'Choose an account first' : `Choose ${field.label.toLowerCase()}`}
+          sheetTitle={field.label}
+          title={choices?.find((choice) => choice.value === value)?.label ?? (text || undefined)}>
+          {choices?.length ? choices.map((choice) => <MenuRow key={choice.value} label={choice.label} selected={value === choice.value}
+            onPress={() => { onChange(choice.value); onToggle?.(); }} />)
+            : <Text style={[styles.hint, { padding: 10, marginBottom: 0 }]}>{loadingChoices ? 'Loading…' : 'No options found.'}</Text>}
+          {field.dynamicOptions && connectionId ? <MenuRow disabled={loadingChoices} label={loadingChoices ? 'Refreshing…' : 'Refresh list'}
+            leading={<View style={styles.addIcon}><IconifyIcon color="#141518" name="lucide:refresh-cw" size={14} /></View>}
+            onPress={() => void loadChoices(true)} /> : null}
+        </Dropdown>
+        {choiceError ? <View style={styles.errorRow}>
+          <Text style={[styles.error, { flex: 1 }]}>{choiceError}</Text>
+          <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void loadChoices(true)}><Text style={styles.retry}>Retry</Text></Pressable>
+        </View> : null}
+      </> : null}
+      {field.type === 'select' ? null : <TextInput
         accessibilityLabel={field.label}
         autoCapitalize="none"
         autoCorrect={false}
@@ -277,7 +547,7 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
         placeholder={field.placeholder ?? (field.type === 'select' ? 'Or type a value' : '')}
         placeholderTextColor="#A4A6A0"
         keyboardType={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email-address' : 'default'}
-        style={[styles.input, (field.type === 'text' || field.type === 'json') && styles.inputMultiline]}
+        style={[styles.input, (field.type === 'text' || field.type === 'json') && styles.inputMultiline, focused && styles.inputFocused]}
         value={text}
       />}
     </>}
@@ -294,7 +564,10 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
   </View>;
 }
 
-function TestPanel({ app, role, draft, ready, onSample }: { app: IntegrationApp; role: 'trigger' | 'action'; draft: StepDraft; ready: boolean; onSample: (sample: Record<string, unknown>) => void }) {
+function TestPanel({ app, role, draft, ready, onSample, onScroll }: {
+  app: IntegrationApp; role: 'trigger' | 'action'; draft: StepDraft; ready: boolean; onSample: (sample: Record<string, unknown>) => void;
+  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+}) {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<{ data: Record<string, unknown>; usedSample: boolean } | null>(null);
   const [error, setError] = useState('');
@@ -316,18 +589,27 @@ function TestPanel({ app, role, draft, ready, onSample }: { app: IntegrationApp;
 
   if (role === 'action') {
     return <View style={[styles.content, { flex: 1 }]}>
-      <Text style={styles.hint}>Actions make real changes, so they only run when the workflow runs. Use “Run once” on the canvas to test the whole workflow with your latest trigger data.</Text>
+      <View style={styles.empty}>
+        <View style={styles.emptyIcon}><IconifyIcon color="#141518" name="lucide:shield-check" size={20} /></View>
+        <Text style={styles.emptyTitle}>Tested with the whole workflow</Text>
+        <Text style={styles.emptyText}>Actions make real changes, so they run only with the workflow. Use Test on the canvas to try every step with your latest trigger data.</Text>
+      </View>
     </View>;
   }
-  return <ScrollView contentContainerStyle={styles.content}>
-    <Text style={styles.hint}>Find recent {app.name} data to confirm the trigger is set up correctly and to map fields in later steps.</Text>
-    <Pressable accessibilityRole="button" disabled={!ready || loading} onPress={() => void test()} style={[styles.connect, (!ready || loading) && styles.connectDisabled]}>
-      {loading ? <ActivityIndicator color="#FFFFFF" size="small" /> : <IconifyIcon color="#FFFFFF" name="lucide:flask-conical" size={16} />}
-      <Text style={styles.connectText}>{loading ? 'Testing…' : ready ? 'Test trigger' : 'Finish setup first'}</Text>
+  return <ScrollView contentContainerStyle={styles.content} onScroll={onScroll} scrollEventThrottle={32} showsVerticalScrollIndicator={false}>
+    <Pressable accessibilityRole="button" disabled={!ready || loading} onPress={() => void test()} style={({ pressed }) => [styles.testCard, (!ready || loading) && styles.connectDisabled, pressed && styles.pressed]}>
+      <View style={styles.testIcon}>{loading ? <ActivityIndicator color="#FFFFFF" size="small" /> : <IconifyIcon color="#FFFFFF" name="lucide:play" size={16} />}</View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.optionText}>{loading ? 'Looking for data…' : result ? 'Test again' : 'Test trigger'}</Text>
+        <Text style={styles.optionHint}>{ready ? `Finds your most recent ${app.name} item.` : 'Finish the earlier steps first.'}</Text>
+      </View>
     </Pressable>
     {error ? <Text style={[styles.message, styles.error]}>{error}</Text> : null}
     {result ? <View style={styles.result}>
-      <Text style={styles.resultTitle}>{result.usedSample ? 'No recent data found — showing example data' : 'Found recent data'}</Text>
+      <View style={styles.resultHead}>
+        <View style={[styles.statusDot, result.usedSample && styles.statusDotWarn]} />
+        <Text style={styles.resultTitle}>{result.usedSample ? 'No recent data — showing an example' : 'Found recent data'}</Text>
+      </View>
       {Object.entries(result.data).slice(0, 25).map(([key, item]) => <View key={key} style={styles.resultRow}>
         <Text style={styles.resultKey}>{key}</Text>
         <Text numberOfLines={3} selectable style={styles.resultValue}>{typeof item === 'object' ? JSON.stringify(item) : String(item)}</Text>
@@ -348,81 +630,155 @@ const styles = StyleSheet.create({
   layer: { ...StyleSheet.absoluteFill, zIndex: 100, elevation: 100 } as object,
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: '#0E0F11' } as object,
   drawer: {
-    position: 'absolute', left: 0, right: 0, bottom: 0, height: '88%',
+    position: 'absolute', left: 0, right: 0, bottom: 0, height: '72%',
     borderTopLeftRadius: 28, borderTopRightRadius: 28, backgroundColor: '#FFFFFF',
-    paddingHorizontal: 22, overflow: 'hidden', shadowColor: '#101114', shadowOpacity: 0.18,
-    shadowRadius: 32, shadowOffset: { width: 0, height: -8 }, elevation: 30,
-  },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 22, paddingBottom: 18 },
-  icon: { width: 46, height: 46, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  eyebrow: { fontSize: 10, fontWeight: '700', color: '#858781', letterSpacing: 0.7 },
-  title: { marginTop: 3, fontSize: 19, fontWeight: '700', color: '#1B1C1E', letterSpacing: -0.4 },
-  closeBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  tabs: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#ECEDEA', gap: 24 },
-  tab: { paddingVertical: 12, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  tabActive: { borderBottomColor: '#141518' },
-  tabText: { fontSize: 14, fontWeight: '600', color: '#898B85' },
-  tabTextActive: { color: '#141518' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  content: { paddingTop: 22, paddingBottom: 32 },
-  label: { fontSize: 10, fontWeight: '800', color: '#777A74', letterSpacing: 0.8, marginBottom: 10, marginTop: 8 },
+    paddingHorizontal: 20, overflow: 'hidden',
+    boxShadow: '0 -10px 40px rgba(16,17,20,0.14)',
+  } as object,
+  grabberArea: { marginHorizontal: -20, paddingBottom: 6 },
+  grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#E6E6E3', marginTop: 8 },
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
+  roundBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#F5F5F3', alignItems: 'center', justifyContent: 'center' },
+  roundSpacer: { width: 34, height: 34 },
+  pressed: { opacity: 0.7, transform: [{ scale: 0.98 }] },
+  progress: { flexDirection: 'row', gap: 6 },
+  progressBar: { width: 18, height: 3, borderRadius: 2, backgroundColor: '#E8E8E5' },
+  progressBarOn: { backgroundColor: '#141518' },
+  progressBarCurrent: { width: 28 },
+  hero: { alignItems: 'center', paddingTop: 6, paddingBottom: 2 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 },
+  metaText: { fontSize: 11.5, fontWeight: '600', color: '#8A8B87', letterSpacing: 0.1 },
+  metaDot: { width: 3, height: 3, borderRadius: 2, backgroundColor: '#C4C5C1' },
+  title: { marginTop: 4, fontSize: 19, fontWeight: '700', color: '#141518', letterSpacing: -0.4, textAlign: 'center' },
+  subtitle: { marginTop: 4, fontSize: 13, lineHeight: 18, color: '#7A7C76', textAlign: 'center', paddingHorizontal: 12 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20, gap: 16 },
+  content: { paddingTop: 2, paddingBottom: 16 },
+  label: { fontSize: 12.5, fontWeight: '500', color: '#7A7C76', marginBottom: 8, marginTop: 16, marginLeft: 4 },
   required: { color: '#E5484D' },
-  hint: { color: '#858781', fontSize: 12, lineHeight: 17, marginBottom: 10 },
-  appRow: { minHeight: 58, paddingHorizontal: 12, borderWidth: 1, borderColor: '#E8E9E6', borderRadius: 13, flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 22 },
-  smallIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  appName: { flex: 1, color: '#222326', fontSize: 14, fontWeight: '600' },
-  change: { color: '#42454A', fontSize: 13, fontWeight: '700', padding: 8 },
-  select: { minHeight: 48, borderWidth: 1, borderColor: '#E1E3DF', borderRadius: 12, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  selectText: { fontSize: 13, color: '#292A2C', fontWeight: '500' },
-  placeholder: { color: '#9A9C96' },
-  options: { borderWidth: 1, borderColor: '#E8E9E6', borderRadius: 13, overflow: 'hidden', marginTop: 8, marginBottom: 20 },
-  option: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 13, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F0F0EE' },
-  optionSelected: { backgroundColor: '#F8F8F6' },
-  optionText: { fontSize: 13, color: '#292A2C', fontWeight: '600' },
-  optionHint: { fontSize: 11, color: '#8B8D87', marginTop: 2, lineHeight: 15 },
-  radioOuter: { width: 17, height: 17, borderRadius: 9, borderWidth: 1.5, borderColor: '#B7BAB3', alignItems: 'center', justifyContent: 'center' },
-  radioOuterSelected: { borderColor: '#242528' },
-  radioInner: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#242528' },
+  hint: { color: '#8A8B87', fontSize: 12.5, lineHeight: 18, marginBottom: 10 },
+  list: { gap: 6 },
+  option: {
+    minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11,
+    borderRadius: 16, backgroundColor: '#F7F7F5', borderWidth: 1.5, borderColor: 'transparent',
+  },
+  optionSelected: { backgroundColor: '#FFFFFF', borderColor: '#141518' },
+  optionText: { fontSize: 14, color: '#141518', fontWeight: '600', letterSpacing: -0.2 },
+  optionHint: { fontSize: 12, color: '#8A8B87', marginTop: 2, lineHeight: 16 },
+  dropdown: { position: 'relative' },
+  // Drawn above later fields so the open list floats over them (no elevation: it
+  // casts a grey slab on Android; the panel's box-shadow is enough).
+  dropdownOpen: { position: 'relative', zIndex: 30 },
+  select: {
+    height: 54, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14, paddingRight: 12,
+    borderRadius: 14, backgroundColor: '#F6F6F4', borderWidth: 1, borderColor: 'transparent',
+  },
+  selectOpen: { backgroundColor: '#FFFFFF', borderColor: '#141518' },
+  selectTitle: { fontSize: 14.5, fontWeight: '600', color: '#141518', letterSpacing: -0.2 },
+  selectPlaceholder: { color: '#A3A5A0', fontWeight: '500' },
+  selectSub: { fontSize: 12, color: '#8A8B87', marginTop: 1 },
+  chevron: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  chevronOpen: { transform: [{ rotate: '180deg' }] },
+  menuPanel: {
+    position: 'absolute', top: 60, left: 0, right: 0, maxHeight: 280, padding: 6, borderRadius: 16,
+    backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EBEBE8',
+    transformOrigin: 'top',
+  } as object,
+  menuBackdrop: { ...StyleSheet.absoluteFill, zIndex: 20 } as object,
+  contentWithMenu: { paddingBottom: 300 },
+  head: { marginHorizontal: -20, paddingHorizontal: 20, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'transparent' },
+  headScrolled: { borderBottomColor: '#E6E6E3' },
+  pickerHeadPad: {},
+  pickerScrim: { backgroundColor: 'rgba(14,15,17,0.32)' },
+  picker: {
+    position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16,
+    borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: '#FFFFFF',
+  },
+  pickerHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 6, paddingBottom: 12 },
+  pickerTitle: { flex: 1, textAlign: 'center', fontSize: 16, fontWeight: '700', color: '#141518', letterSpacing: -0.3 },
+  pickerClose: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#F4F4F2', alignItems: 'center', justifyContent: 'center' },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 42, paddingHorizontal: 12, borderRadius: 12, backgroundColor: '#F4F4F2', marginBottom: 6 },
+  searchInput: { flex: 1, height: '100%', fontSize: 14.5, color: '#141518', outlineStyle: 'none' } as object,
+  pickerList: { paddingVertical: 4 },
+  pickerEmpty: { textAlign: 'center', color: '#8A8B87', fontSize: 13.5, paddingVertical: 28 },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, paddingVertical: 12, minHeight: 52, borderRadius: 12 },
+  menuRowOn: { backgroundColor: '#F6F6F4' },
+  menuRowPressed: { backgroundColor: '#F5F5F3' },
+  menuLabel: { fontSize: 15, fontWeight: '500', color: '#141518', letterSpacing: -0.1 },
+  menuLabelOn: { fontWeight: '600' },
+  menuHint: { fontSize: 12, color: '#8A8B87', marginTop: 2, lineHeight: 16 },
+  check: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: '#D4D5D1', alignItems: 'center', justifyContent: 'center' },
+  checkOn: { backgroundColor: '#141518', borderColor: '#141518' },
+  changeApp: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, alignSelf: 'center', marginTop: 12, paddingVertical: 8, paddingHorizontal: 12 },
+  changeAppText: { fontSize: 13, color: '#8A8B87', fontWeight: '600' },
   row: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 9 },
-  note: { marginTop: 8, fontSize: 11, color: '#8B8D87' },
-  account: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 13, borderWidth: 1, borderColor: '#E8E9E6', borderRadius: 13, marginBottom: 8 },
-  accountSelected: { borderColor: '#242528', backgroundColor: '#FAFAF9' },
-  accountDisabled: { opacity: 0.7 },
-  accountName: { color: '#242528', fontSize: 13, fontWeight: '700' },
-  accountEmail: { color: '#4E514B', fontSize: 12 },
-  warning: { color: '#A86510', fontSize: 11, fontWeight: '600', marginTop: 3 },
-  connect: { minHeight: 44, marginTop: 6, borderRadius: 11, paddingHorizontal: 14, backgroundColor: '#1C1D1F', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  connectDisabled: { opacity: 0.55 },
-  connectText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
-  message: { color: '#21825B', fontSize: 11, lineHeight: 16, marginTop: 8 },
-  error: { color: '#B42318', fontSize: 12, lineHeight: 17 },
-  field: { marginBottom: 18 },
-  fieldLabel: { fontSize: 13, fontWeight: '700', color: '#242528', marginBottom: 6 },
-  input: { minHeight: 46, borderWidth: 1, borderColor: '#E1E3DF', borderRadius: 12, paddingHorizontal: 13, paddingVertical: 11, fontSize: 13, color: '#1B1C1E' },
-  inputMultiline: { minHeight: 96, textAlignVertical: 'top' },
-  choiceWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 },
-  choice: { paddingVertical: 7, paddingHorizontal: 11, borderRadius: 999, borderWidth: 1, borderColor: '#E1E3DF' },
-  choiceSelected: { backgroundColor: '#1C1D1F', borderColor: '#1C1D1F' },
-  choiceText: { fontSize: 12, color: '#3A3C38', fontWeight: '600' },
+  note: { fontSize: 12.5, color: '#8A8B87', paddingHorizontal: 4 },
+  account: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 16,
+    backgroundColor: '#F7F7F5', borderWidth: 1.5, borderColor: 'transparent', marginBottom: 6,
+  },
+  accountSelected: { borderColor: '#141518', backgroundColor: '#FFFFFF' },
+  accountDisabled: { opacity: 0.6 },
+  avatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#141518', alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  accountName: { color: '#141518', fontSize: 14, fontWeight: '600' },
+  accountEmail: { color: '#7A7C76', fontSize: 12.5, marginTop: 1 },
+  warning: { color: '#A86510', fontSize: 11.5, fontWeight: '600', marginTop: 3 },
+  addAccount: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 16,
+    borderWidth: 1.5, borderColor: '#E8E8E5', borderStyle: 'dashed',
+  },
+  addIcon: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F2F2EF', alignItems: 'center', justifyContent: 'center' },
+  addText: { fontSize: 13.5, fontWeight: '600', color: '#141518' },
+  connectDisabled: { opacity: 0.5 },
+  message: { color: '#21825B', fontSize: 12, lineHeight: 17, marginTop: 10, marginLeft: 4 },
+  error: { color: '#B42318', fontSize: 12.5, lineHeight: 18 },
+  field: { marginBottom: 14 },
+  fieldOpen: { zIndex: 30 },
+  errorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8, marginHorizontal: 4 },
+  retry: { fontSize: 13, fontWeight: '600', color: '#141518' },
+  fieldLabel: { fontSize: 13, fontWeight: '600', color: '#141518', marginBottom: 6, marginLeft: 2, letterSpacing: -0.1 },
+  input: {
+    minHeight: 46, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: '#141518',
+    backgroundColor: '#FAFAF9', borderWidth: 1, borderColor: '#ECECE9', outlineStyle: 'none',
+  } as object,
+  inputFocused: { backgroundColor: '#FFFFFF', borderColor: '#141518' },
+  inputMultiline: { minHeight: 92, textAlignVertical: 'top' },
+  choiceWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+  choice: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#F5F5F3' },
+  choiceSelected: { backgroundColor: '#141518' },
+  choiceText: { fontSize: 13, color: '#3A3C38', fontWeight: '600' },
   choiceTextSelected: { color: '#FFFFFF' },
-  loadChoices: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingVertical: 6, marginBottom: 8 },
-  loadChoicesText: { fontSize: 12, color: '#42454A', fontWeight: '700' },
-  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  toggle: { width: 42, height: 24, borderRadius: 12, backgroundColor: '#D9DAD7', padding: 3 },
-  toggleOn: { backgroundColor: '#1C1D1F' },
-  knob: { width: 18, height: 18, borderRadius: 9, backgroundColor: '#FFFFFF' },
+  loadChoices: { flexDirection: 'row', alignItems: 'center', gap: 7, alignSelf: 'flex-start', paddingVertical: 7, paddingHorizontal: 4, marginBottom: 8 },
+  loadChoicesText: { fontSize: 13, color: '#141518', fontWeight: '600' },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4 },
+  toggle: { width: 46, height: 28, borderRadius: 14, backgroundColor: '#E3E3E0', padding: 3 },
+  toggleOn: { backgroundColor: '#141518' },
+  knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#FFFFFF' },
   knobOn: { transform: [{ translateX: 18 }] },
-  mapHint: { fontSize: 11, color: '#777A74', fontWeight: '700', marginTop: 8, marginBottom: 6 },
-  chip: { maxWidth: 190, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#F1F2F0' },
-  chipLabel: { fontSize: 11, fontWeight: '700', color: '#2A2B2D' },
-  chipSample: { fontSize: 10, color: '#7A7C76', marginTop: 1 },
-  result: { marginTop: 16, borderWidth: 1, borderColor: '#E8E9E6', borderRadius: 13, padding: 12 },
-  resultTitle: { fontSize: 12, fontWeight: '700', color: '#242528', marginBottom: 8 },
-  resultRow: { paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#F2F2F0' },
-  resultKey: { fontSize: 11, fontWeight: '700', color: '#5A5D56' },
-  resultValue: { fontSize: 12, color: '#242528', marginTop: 2 },
-  footer: { paddingTop: 12, borderTopWidth: 1, borderTopColor: '#ECEDEA' },
-  continue: { height: 48, borderRadius: 13, backgroundColor: '#17181A', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  continueDisabled: { backgroundColor: '#BFC1BC' },
-  continueText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  selectText: { fontSize: 14, color: '#141518', fontWeight: '500' },
+  mapHint: { fontSize: 12, color: '#8A8B87', fontWeight: '600', marginTop: 10, marginBottom: 8, marginLeft: 4 },
+  chip: { maxWidth: 200, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 14, backgroundColor: '#F5F5F3' },
+  chipLabel: { fontSize: 12, fontWeight: '600', color: '#141518' },
+  chipSample: { fontSize: 11, color: '#8A8B87', marginTop: 2 },
+  empty: { alignItems: 'center', paddingVertical: 18, paddingHorizontal: 16 },
+  emptyIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#F5F5F3', alignItems: 'center', justifyContent: 'center' },
+  emptyTitle: { marginTop: 10, fontSize: 15, fontWeight: '700', color: '#141518', letterSpacing: -0.3 },
+  emptyText: { marginTop: 6, fontSize: 13, lineHeight: 19, color: '#8A8B87', textAlign: 'center' },
+  testCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 16, backgroundColor: '#F7F7F5' },
+  testIcon: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#141518', alignItems: 'center', justifyContent: 'center' },
+  result: { marginTop: 14, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EEEEEB', paddingHorizontal: 16, paddingVertical: 12 },
+  resultHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#21A36B' },
+  statusDotWarn: { backgroundColor: '#E0A100' },
+  resultTitle: { fontSize: 13.5, fontWeight: '700', color: '#141518' },
+  resultRow: { paddingVertical: 9, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E8E8E5' },
+  resultKey: { fontSize: 11.5, fontWeight: '600', color: '#8A8B87' },
+  resultValue: { fontSize: 13, color: '#141518', marginTop: 2 },
+  footer: { paddingTop: 10 },
+  primaryBtn: { height: 50, borderRadius: 16, backgroundColor: '#141518', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  primaryDisabled: { backgroundColor: '#F0F0EE' },
+  primaryText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  primaryTextDisabled: { color: '#A3A5A0' },
+  secondaryBtn: { height: 48, paddingHorizontal: 22, borderRadius: 24, backgroundColor: '#141518', alignItems: 'center', justifyContent: 'center' },
+  secondaryText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
 });

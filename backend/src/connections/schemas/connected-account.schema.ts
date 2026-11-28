@@ -25,6 +25,9 @@ export class ConnectedAccount {
   @Prop({ trim: true, maxlength: 200 })
   displayName?: string;
 
+  @Prop({ trim: true, maxlength: 1000 })
+  avatarUrl?: string;
+
   @Prop({ required: true, select: false })
   encryptedAccessToken!: string;
 

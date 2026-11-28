@@ -22,6 +22,7 @@ export interface SafeConnection {
   provider: string;
   accountEmail: string;
   displayName?: string;
+  avatarUrl?: string;
   grantedScopes: string[];
   /** App keys whose scopes are all granted by this account. */
   authorizedApps: string[];
@@ -172,6 +173,7 @@ export class ConnectionsService {
           ...this.tokenUpdate(accessToken, refreshedTokens),
           accountEmail: account.email,
           ...(account.displayName ? { displayName: account.displayName } : {}),
+          ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
           status: 'CONNECTED',
           lastValidatedAt: new Date(),
         },
@@ -287,6 +289,7 @@ export class ConnectionsService {
       provider: provider.id,
       accountEmail: account.email,
       ...(account.displayName ? { displayName: account.displayName } : {}),
+      ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
       encryptedAccessToken: this.encryption.encrypt(tokens.accessToken),
       ...(tokens.refreshToken?.trim() ? { encryptedRefreshToken: this.encryption.encrypt(tokens.refreshToken.trim()) } : {}),
       accessTokenExpiresAt: tokens.expiresAt,
@@ -353,6 +356,7 @@ export class ConnectionsService {
       provider,
       accountEmail: connection.accountEmail,
       ...(connection.displayName ? { displayName: connection.displayName } : {}),
+      ...(connection.avatarUrl ? { avatarUrl: connection.avatarUrl } : {}),
       grantedScopes: connection.grantedScopes,
       authorizedApps: this.apps.authorizedApps(provider, connection.grantedScopes),
       status,

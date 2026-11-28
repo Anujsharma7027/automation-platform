@@ -9,6 +9,8 @@ export interface ProviderAccount {
   externalAccountId: string;
   email: string;
   displayName?: string;
+  /** Public profile picture (https), when the provider shares one. */
+  avatarUrl?: string;
 }
 
 /**
