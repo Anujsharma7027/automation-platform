@@ -1066,7 +1066,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
   const goBack = () => (dirty ? setDialog('leave') : leave());
 
   // Android back asks before discarding changes (open drawers handle back first).
-  const backRef = useRef(() => false);
+  const backRef = useRef<() => boolean>(() => false);
   backRef.current = () => {
     if (menuOpen) { setMenuOpen(false); return true; }
     if (dialog) { if (!saving) setDialog(null); return true; }

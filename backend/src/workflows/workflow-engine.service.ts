@@ -2,7 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
-import { Model, Types } from 'mongoose';
+import { Model, Types, UpdateQuery } from 'mongoose';
 import { AuthRequiredError, errorMessage, isRetryable, PermanentIntegrationError, RateLimitError } from '../engine/core/errors';
 import { TriggerItem } from '../engine/core/integration.types';
 import { TemplateScope } from '../engine/core/template';
@@ -145,39 +145,83 @@ export class WorkflowEngine {
   async executeRun(runId: string, attemptsMade: number, maxAttempts: number): Promise<void> {
     const run = await this.runs.findById(runId).exec();
     if (!run || run.status === 'succeeded' || run.status === 'failed') return;
-    await this.runs.updateOne({ _id: run._id }, { $set: { status: 'running', startedAt: run.startedAt ?? new Date() } }).exec();
 
     const scope: TemplateScope = { trigger: run.triggerData ?? {}, steps: {} };
-    for (const [index, step] of run.definition.entries()) {
-      const record = run.steps[index];
+
+    for (const [index, record] of run.steps.entries()) {
       if (record?.status === 'succeeded') {
-        scope.steps[step.id] = record.output ?? {};
-        continue;
+        scope.steps[run.definition[index].id] = record.output ?? {};
       }
+    }
+
+    let firstExecutableIndex = run.steps.findIndex((record) => record?.status !== 'succeeded');
+    if (firstExecutableIndex === -1) firstExecutableIndex = run.definition.length;
+
+    if (firstExecutableIndex >= run.definition.length) {
+      const now = new Date();
+      await this.runs.updateOne({ _id: run._id }, { $set: { status: 'succeeded', startedAt: run.startedAt ?? now, finishedAt: now }, $unset: { error: '' } }).exec();
+      await this.workflows.updateOne({ _id: run.workflowId }, { $set: { lastRunAt: now } }).exec();
+      return;
+    }
+
+    const startedAt = run.startedAt ?? new Date();
+    const firstPath = `steps.${firstExecutableIndex}`;
+    await this.runs.updateOne({ _id: run._id }, {
+      $set: {
+        status: 'running',
+        startedAt,
+        [`${firstPath}.status`]: 'running',
+        [`${firstPath}.startedAt`]: startedAt,
+      },
+      $inc: { [`${firstPath}.attempts`]: 1 },
+    }).exec();
+
+    for (let index = firstExecutableIndex; index < run.definition.length; index++) {
+      if (run.steps[index]?.status === 'succeeded') continue;
+      const step = run.definition[index];
       const path = `steps.${index}`;
-      await this.runs.updateOne({ _id: run._id }, {
-        $set: { [`${path}.status`]: 'running', [`${path}.startedAt`]: new Date() },
-        $inc: { [`${path}.attempts`]: 1 },
-      }).exec();
+
       try {
         const { input, output } = await this.runner.runAction(run.userId.toString(), toStepRef(step), scope, `${run.id}:${step.id}`);
+        const now = new Date();
         scope.steps[step.id] = output;
-        await this.runs.updateOne({ _id: run._id }, {
+
+        const update: UpdateQuery<WorkflowRunDocument> = {
           $set: {
             [`${path}.status`]: 'succeeded',
             [`${path}.input`]: limitSize(input, MAX_INPUT_BYTES),
             [`${path}.output`]: limitSize(output, MAX_OUTPUT_BYTES),
-            [`${path}.finishedAt`]: new Date(),
+            [`${path}.finishedAt`]: now,
           },
           $unset: { [`${path}.error`]: '' },
-        }).exec();
+        };
+
+        // Find next non-succeeded step rather than blindly index+1.
+        let nextIndex = index + 1;
+        while (nextIndex < run.definition.length && run.steps[nextIndex]?.status === 'succeeded') nextIndex++;
+
+        if (nextIndex < run.definition.length) {
+          const nextPath = `steps.${nextIndex}`;
+          // Never overwrite a previously succeeded step with running; only set if not succeeded.
+          if (run.steps[nextIndex]?.status !== 'succeeded') {
+            update.$set[`${nextPath}.status`] = 'running';
+            update.$set[`${nextPath}.startedAt`] = now;
+            update.$inc = { [`${nextPath}.attempts`]: 1 };
+          }
+        } else {
+          update.$set.status = 'succeeded';
+          update.$set.finishedAt = now;
+          update.$unset = { ...update.$unset, error: '' };
+        }
+
+        await this.runs.updateOne({ _id: run._id }, update).exec();
       } catch (error) {
         const message = errorMessage(error);
         const final = !isRetryable(error) || attemptsMade + 1 >= maxAttempts;
         await this.runs.updateOne({ _id: run._id }, {
           $set: { [`${path}.status`]: final ? 'failed' : 'pending', [`${path}.error`]: message, [`${path}.finishedAt`]: new Date() },
         }).exec();
-        if (!final) throw error; // BullMQ retries with exponential backoff and resumes here.
+        if (!final) throw error;
         await this.failRun(run, index, step, message);
         if (error instanceof AuthRequiredError) await this.disableWorkflow(run.workflowId, message);
         return;
@@ -185,7 +229,6 @@ export class WorkflowEngine {
     }
 
     const finishedAt = new Date();
-    await this.runs.updateOne({ _id: run._id }, { $set: { status: 'succeeded', finishedAt }, $unset: { error: '' } }).exec();
     await this.workflows.updateOne({ _id: run.workflowId }, { $set: { lastRunAt: finishedAt } }).exec();
   }
 

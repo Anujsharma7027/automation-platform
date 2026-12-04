@@ -37,5 +37,5 @@ function Routes() {
 
 const styles = StyleSheet.create({
   root: { backgroundColor: '#000', flex: 1 },
-  splash: { ...StyleSheet.absoluteFillObject, alignItems: 'center', backgroundColor: '#000', justifyContent: 'center' },
+  splash: { ...StyleSheet.absoluteFill, alignItems: 'center', backgroundColor: '#000', justifyContent: 'center' },
 });
