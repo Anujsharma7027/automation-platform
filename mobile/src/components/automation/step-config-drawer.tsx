@@ -504,15 +504,17 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
     .slice(0, 30)
     .map(([key, sample]) => ({ token: `{{${source.prefix}.${key}}}`, label: `${source.label}: ${key}`, sample: String(sample ?? '') }))), [sources]);
 
+  const fieldType = field.type;
+
   return <View style={[styles.field, open && styles.fieldOpen]}>
     <Text style={styles.fieldLabel}>{field.label}{field.required ? <Text style={styles.required}> *</Text> : null}</Text>
     {field.helpText ? <Text style={styles.hint}>{field.helpText}</Text> : null}
 
-    {field.type === 'boolean' ? <Pressable accessibilityRole="switch" accessibilityState={{ checked: value === true }} onPress={() => onChange(!(value === true))} style={styles.toggleRow}>
+    {fieldType === 'boolean' ? <Pressable accessibilityRole="switch" accessibilityState={{ checked: value === true }} onPress={() => onChange(!(value === true))} style={styles.toggleRow}>
       <View style={[styles.toggle, value === true && styles.toggleOn]}><View style={[styles.knob, value === true && styles.knobOn]} /></View>
       <Text style={styles.selectText}>{value === true ? 'Yes' : 'No'}</Text>
     </Pressable> : <>
-      {field.type === 'select' ? <>
+      {fieldType === 'select' ? <>
         <Dropdown
           disabled={!choices && !field.dynamicOptions}
           leading={loadingChoices ? <ActivityIndicator color="#8A8B87" size="small" /> : undefined}
@@ -536,20 +538,22 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
           <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void loadChoices(true)}><Text style={styles.retry}>Retry</Text></Pressable>
         </View> : null}
       </> : null}
-      {field.type === 'select' ? null : <TextInput
-        accessibilityLabel={field.label}
-        autoCapitalize="none"
-        autoCorrect={false}
-        multiline={field.type === 'text' || field.type === 'json'}
-        onBlur={() => setTimeout(() => setFocused(false), 150)}
-        onChangeText={onChange}
-        onFocus={() => setFocused(true)}
-        placeholder={field.placeholder ?? (field.type === 'select' ? 'Or type a value' : '')}
-        placeholderTextColor="#A4A6A0"
-        keyboardType={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email-address' : 'default'}
-        style={[styles.input, (field.type === 'text' || field.type === 'json') && styles.inputMultiline, focused && styles.inputFocused]}
-        value={text}
-      />}
+      {fieldType === 'select' ? null : (
+        <TextInput
+          accessibilityLabel={field.label}
+          autoCapitalize="none"
+          autoCorrect={false}
+          multiline={fieldType === 'text' || fieldType === 'json'}
+          onBlur={() => setTimeout(() => setFocused(false), 150)}
+          onChangeText={onChange}
+          onFocus={() => setFocused(true)}
+          placeholder={field.placeholder ?? ''}
+          placeholderTextColor="#A4A6A0"
+          keyboardType={fieldType === 'number' ? 'numeric' : fieldType === 'email' ? 'email-address' : 'default'}
+          style={[styles.input, (fieldType === 'text' || fieldType === 'json') && styles.inputMultiline, focused && styles.inputFocused]}
+          value={text}
+        />
+      )}
     </>}
 
     {focused && chips.length ? <View>

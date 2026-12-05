@@ -65,4 +65,9 @@ export class WorkflowsController {
   run(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string, @Param('runId') runId: string) {
     return this.workflows.getRun(user.userId, id, runId);
   }
+
+  @Get(':id/runs/:runId/status')
+  runStatus(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string, @Param('runId') runId: string) {
+    return this.workflows.getRunStatus(user.userId, id, runId);
+  }
 }

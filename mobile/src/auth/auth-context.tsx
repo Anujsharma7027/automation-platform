@@ -20,6 +20,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
         }
       }
+      // All retries failed with non-401/404 errors: clear stale tokens so the user can sign in again.
+      if (alive) await clearTokens();
     })().finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, []);

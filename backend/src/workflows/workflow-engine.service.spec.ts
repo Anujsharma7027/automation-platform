@@ -15,7 +15,12 @@ function harness(stepStatuses: string[] = ['pending', 'pending']) {
     ],
     steps: stepStatuses.map((status, index) => ({ stepId: `s${index + 1}`, status, output: status === 'succeeded' ? { id: 'prev' } : undefined })),
   };
-  const exec = <T>(value: T) => ({ exec: jest.fn().mockResolvedValue(value), select: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis() });
+  const exec = <T>(value: T) => ({
+    exec: jest.fn().mockResolvedValue(value),
+    select: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
+    lean: jest.fn().mockReturnThis(),
+  });
   const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})) };
   const workflows = { updateOne: jest.fn(() => exec({})) };
   const runner = { runAction: jest.fn() };
@@ -27,12 +32,21 @@ function harness(stepStatuses: string[] = ['pending', 'pending']) {
 
 describe('WorkflowEngine.executeRun', () => {
   it('runs steps in order and passes earlier outputs to later steps', async () => {
-    const { engine, runner, lastSet } = harness();
+    const { engine, runner, runs, lastSet } = harness();
     runner.runAction.mockResolvedValueOnce({ input: {}, output: { id: 'MSG1' } }).mockResolvedValueOnce({ input: {}, output: { ok: true } });
     await engine.executeRun(RUN_ID.toString(), 0, 5);
     expect(runner.runAction.mock.calls[0][1].app).toBe('gmail');
     expect(runner.runAction.mock.calls[1][2]).toMatchObject({ trigger: { email: 'a@b.co' }, steps: { s1: { id: 'MSG1' } } });
     expect(runner.runAction.mock.calls[1][3]).toBe(`${RUN_ID.toString()}:s2`);
+    expect(runs.updateOne).toHaveBeenCalledTimes(3);
+    expect(runs.updateOne.mock.calls[1][1]).toMatchObject({
+      $set: {
+        'steps.0.status': 'succeeded',
+        'steps.0.output': { id: 'MSG1' },
+        'steps.1.status': 'running',
+      },
+      $inc: { 'steps.1.attempts': 1 },
+    });
     expect(lastSet().$set.status).toBe('succeeded');
   });
 
@@ -45,9 +59,12 @@ describe('WorkflowEngine.executeRun', () => {
   });
 
   it('rethrows transient errors so BullMQ retries', async () => {
-    const { engine, runner } = harness();
+    const { engine, runner, runs } = harness();
     runner.runAction.mockRejectedValueOnce(new TransientIntegrationError('503'));
     await expect(engine.executeRun(RUN_ID.toString(), 0, 5)).rejects.toThrow('503');
+    expect(runs.updateOne.mock.calls.at(-1)?.[1]).toMatchObject({
+      $set: { 'steps.0.status': 'pending', 'steps.0.error': '503' },
+    });
   });
 
   it('fails the run and skips remaining steps on permanent errors', async () => {
@@ -56,6 +73,22 @@ describe('WorkflowEngine.executeRun', () => {
     await expect(engine.executeRun(RUN_ID.toString(), 0, 5)).resolves.toBeUndefined();
     const update = lastSet();
     expect(update.$set).toBeDefined();
+  });
+
+  it('suppresses a duplicate trigger run without enqueueing another job', async () => {
+    const duplicate = Object.assign(new Error('duplicate'), { code: 11000 });
+    const queue = { add: jest.fn() };
+    const runs = { create: jest.fn().mockRejectedValue(duplicate) };
+    const engine = new WorkflowEngine({} as never, runs as never, queue as never, {} as never, {} as never);
+    const workflow = {
+      _id: WORKFLOW_ID,
+      userId: new Types.ObjectId(),
+      revision: 1,
+      steps: [],
+    };
+
+    await expect(engine.createRun(workflow as never, { id: 'gmail-message-1', data: {} }, false)).resolves.toBeNull();
+    expect(queue.add).not.toHaveBeenCalled();
   });
 });
 
@@ -71,7 +104,12 @@ describe('WorkflowEngine.pollWorkflow activation boundary', () => {
       trigger: { app: 'gmail', operation: 'new_email', input: { query: 'from:boss@example.com' } },
       triggerState: { initialized: false, seenIds: [], consecutiveFailures: 0 },
     };
-    const exec = <T>(value: T) => ({ exec: jest.fn().mockResolvedValue(value), select: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis() });
+    const exec = <T>(value: T) => ({
+      exec: jest.fn().mockResolvedValue(value),
+      select: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+    });
     const workflows = {
       findOneAndUpdate: jest.fn(() => exec(workflow)),
       updateOne: jest.fn(() => exec({})),
@@ -97,5 +135,62 @@ describe('WorkflowEngine.pollWorkflow activation boundary', () => {
       input: { query: 'from:boss@example.com after:1795773601' },
     }), expect.any(Function));
     expect(scheduler.unschedule).not.toHaveBeenCalled();
+  });
+
+  it('does not issue a second Mongo query when a lease or backoff prevents polling', async () => {
+    const workflowId = new Types.ObjectId();
+    const query = { exec: jest.fn().mockResolvedValue(null) };
+    const workflows = {
+      findOneAndUpdate: jest.fn(() => query),
+      findById: jest.fn(),
+    };
+    const scheduler = { unschedule: jest.fn() };
+    const engine = new WorkflowEngine(workflows as never, {} as never, {} as never, {} as never, scheduler as never);
+
+    await engine.pollWorkflow(workflowId.toString());
+
+    expect(workflows.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(workflows.findById).not.toHaveBeenCalled();
+    expect(scheduler.unschedule).not.toHaveBeenCalled();
+  });
+
+  it('throttles queued-run recovery globally instead of querying once per workflow poll', async () => {
+    const workflowId = new Types.ObjectId();
+    const workflow = {
+      _id: workflowId,
+      id: workflowId.toString(),
+      userId: new Types.ObjectId(),
+      trigger: { app: 'gmail', operation: 'new_email', input: {} },
+      triggerState: { initialized: true, seenIds: [], consecutiveFailures: 0, activationAt: new Date() },
+      steps: [],
+      revision: 1,
+    };
+    const query = <T>(value: T) => ({
+      exec: jest.fn().mockResolvedValue(value),
+      select: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+    });
+    const workflows = {
+      findOneAndUpdate: jest.fn(() => query(workflow)),
+      updateOne: jest.fn(() => query({})),
+    };
+    const runs = {
+      find: jest.fn(() => query([])),
+      create: jest.fn(),
+    };
+    const runner = { poll: jest.fn().mockResolvedValue([]) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, { add: jest.fn() } as never, runner as never, {} as never);
+
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-27T10:00:00Z'));
+    try {
+      await engine.pollWorkflow(workflowId.toString());
+      await engine.pollWorkflow(workflowId.toString());
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(runs.find).toHaveBeenCalledTimes(1);
+    expect(runs.find).toHaveBeenCalledWith(expect.objectContaining({ status: 'queued' }));
   });
 });
