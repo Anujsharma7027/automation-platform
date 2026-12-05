@@ -16,6 +16,7 @@ import { TokenEncryptionService } from './token-encryption.service';
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const EXPIRY_SKEW_MS = 60 * 1000;
+const REFRESHED_TOKEN_CACHE_MS = 5 * 60 * 1000;
 
 export interface SafeConnection {
   id: string;
@@ -209,26 +210,30 @@ export class ConnectionsService {
     } catch {
       throw new AuthRequiredError('The selected account no longer exists. Choose another account.');
     }
-    if (!this.providers.storedIds(providerId).includes(connection.provider)) {
-      throw new AuthRequiredError('The selected account belongs to a different service.');
-    }
-    if (connection.status === 'REVOKED' || connection.status === 'ERROR') {
-      throw new AuthRequiredError(`${connection.accountEmail} needs to be reconnected.`);
-    }
-    const missing = scopes.filter((scope) => !connection.grantedScopes.includes(scope));
-    if (missing.length) {
-      throw new AuthRequiredError(`${connection.accountEmail} has not granted the permissions this app needs. Reconnect it for this app.`);
-    }
+    this.assertConnectionUsable(connection, providerId, scopes);
     return this.toSafeConnection(connection);
   }
 
   /** Credentials for one engine step. Tokens never leave the backend. */
   async createAuthContext(userId: string, connectionId: string, providerId: string, scopes: string[]): Promise<AuthContext> {
-    const safe = await this.assertUsable(userId, connectionId, providerId, scopes);
+    const connection = await this.findOwned(userId, connectionId, true).catch(() => {
+      throw new AuthRequiredError('The selected account no longer exists. Choose another account.');
+    });
+    this.assertConnectionUsable(connection, providerId, scopes);
+    let accessToken = this.encryption.decrypt(connection.encryptedAccessToken);
+    let accessTokenExpiresAt = connection.accessTokenExpiresAt.getTime();
     return {
       connectionId,
-      accountEmail: safe.accountEmail,
-      getAccessToken: (options) => this.getAccessToken(userId, connectionId, options?.forceRefresh ?? false),
+      accountEmail: connection.accountEmail,
+      getAccessToken: async (options) => {
+        const forceRefresh = options?.forceRefresh ?? false;
+        if (!forceRefresh && accessTokenExpiresAt > Date.now() + EXPIRY_SKEW_MS) return accessToken;
+        accessToken = await this.getAccessToken(userId, connectionId, forceRefresh);
+        // A refresh response is valid beyond this short cache. Keeping the cache
+        // conservative avoids a second Mongo read when one step makes several API calls.
+        accessTokenExpiresAt = Date.now() + REFRESHED_TOKEN_CACHE_MS;
+        return accessToken;
+      },
     };
   }
 
@@ -339,6 +344,19 @@ export class ConnectionsService {
     const connection = await query.exec();
     if (!connection) throw new NotFoundException('Connection not found');
     return connection as ConnectedAccountDocument;
+  }
+
+  private assertConnectionUsable(connection: ConnectedAccountDocument, providerId: string, scopes: string[]) {
+    if (!this.providers.storedIds(providerId).includes(connection.provider)) {
+      throw new AuthRequiredError('The selected account belongs to a different service.');
+    }
+    if (connection.status === 'REVOKED' || connection.status === 'ERROR') {
+      throw new AuthRequiredError(`${connection.accountEmail} needs to be reconnected.`);
+    }
+    const missing = scopes.filter((scope) => !connection.grantedScopes.includes(scope));
+    if (missing.length) {
+      throw new AuthRequiredError(`${connection.accountEmail} has not granted the permissions this app needs. Reconnect it for this app.`);
+    }
   }
 
   private toSafeConnection(connection: ConnectedAccountDocument): SafeConnection {

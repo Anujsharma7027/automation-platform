@@ -187,6 +187,19 @@ describe('ConnectionsService', () => {
     expect(result).not.toHaveProperty('accessToken');
   });
 
+  it('loads a current access token once per auth context and reuses it for multiple provider requests', async () => {
+    const { service, connectionModel, provider, encryption } = createHarness();
+    connectionModel.findOne.mockImplementation(() => query(connection()));
+
+    const auth = await service.createAuthContext(USER_ID, CONNECTION_ID, 'google', [GMAIL_READ]);
+    await expect(auth.getAccessToken()).resolves.toBe('access-token-fixture');
+    await expect(auth.getAccessToken()).resolves.toBe('access-token-fixture');
+
+    expect(connectionModel.findOne).toHaveBeenCalledTimes(1);
+    expect(encryption.decrypt).toHaveBeenCalledTimes(1);
+    expect(provider.refreshAccessToken).not.toHaveBeenCalled();
+  });
+
   it('refreshes expired credentials and marks a revoked refresh grant', async () => {
     const { service, connectionModel, provider } = createHarness();
     connectionModel.findOne.mockImplementation(() => query(connection({ accessTokenExpiresAt: new Date(Date.now() - 1000) })));

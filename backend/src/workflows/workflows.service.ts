@@ -30,8 +30,8 @@ export class WorkflowsService {
   ) {}
 
   async list(userId: string) {
-    const items = await this.workflows.find({ userId: new Types.ObjectId(userId) }).sort({ updatedAt: -1 }).limit(200).exec();
-    return items.map(present);
+    const items = await this.workflows.find({ userId: new Types.ObjectId(userId) }).sort({ updatedAt: -1 }).limit(200).lean().exec();
+    return items.map((item) => present(item as unknown as Workflow & { _id: Types.ObjectId }));
   }
 
   async get(userId: string, id: string) {
@@ -135,14 +135,29 @@ export class WorkflowsService {
   async listRuns(userId: string, id: string, limit = 25) {
     const workflow = await this.findOwned(userId, id);
     const runs = await this.runs.find({ workflowId: workflow._id, userId: workflow.userId })
-      .sort({ createdAt: -1 }).limit(limit).select('-definition -triggerData -steps.input -steps.output').exec();
-    return runs.map(presentRun);
+      .sort({ createdAt: -1 }).limit(limit).select('-definition -triggerData -steps.input -steps.output').lean().exec();
+    return runs.map((run) => presentRun(run));
   }
 
   async getRun(userId: string, id: string, runId: string) {
-    const workflow = await this.findOwned(userId, id);
-    if (!isValidObjectId(runId)) throw new NotFoundException('Run not found');
-    const run = await this.runs.findOne({ _id: runId, workflowId: workflow._id, userId: workflow.userId }).exec();
+    if (!isValidObjectId(id) || !isValidObjectId(runId)) throw new NotFoundException('Run not found');
+    const run = await this.runs.findOne({
+      _id: runId,
+      workflowId: new Types.ObjectId(id),
+      userId: new Types.ObjectId(userId),
+    }).exec();
+    if (!run) throw new NotFoundException('Run not found');
+    return presentRun(run);
+  }
+
+  /** Lightweight status used by clients waiting for a manual run to finish. */
+  async getRunStatus(userId: string, id: string, runId: string) {
+    if (!isValidObjectId(id) || !isValidObjectId(runId)) throw new NotFoundException('Run not found');
+    const run = await this.runs.findOne({
+      _id: runId,
+      workflowId: new Types.ObjectId(id),
+      userId: new Types.ObjectId(userId),
+    }).select('_id workflowId status error finishedAt createdAt').lean().exec();
     if (!run) throw new NotFoundException('Run not found');
     return presentRun(run);
   }
@@ -231,10 +246,10 @@ function presentStep(step: WorkflowStep) {
   return { id: step.id, app: step.app, operation: step.operation, connectionId: step.connectionId?.toString() ?? null, input: step.input ?? {} };
 }
 
-function present(workflow: WorkflowDocument) {
+function present(workflow: WorkflowDocument | (Workflow & { _id: Types.ObjectId })) {
   const state = workflow.triggerState;
   return {
-    id: workflow.id as string,
+    id: documentId(workflow),
     name: workflow.name,
     status: workflow.status,
     statusReason: workflow.statusReason ?? null,
@@ -256,9 +271,9 @@ function present(workflow: WorkflowDocument) {
   };
 }
 
-function presentRun(run: { id?: unknown; workflowId: Types.ObjectId } & Partial<WorkflowRun>) {
+function presentRun(run: { id?: unknown; _id?: unknown; workflowId: Types.ObjectId } & Partial<WorkflowRun>) {
   return {
-    id: String(run.id),
+    id: documentId(run),
     workflowId: run.workflowId.toString(),
     status: run.status,
     manual: run.manual ?? false,
@@ -270,4 +285,8 @@ function presentRun(run: { id?: unknown; workflowId: Types.ObjectId } & Partial<
     finishedAt: run.finishedAt ?? null,
     createdAt: run.createdAt,
   };
+}
+
+function documentId(value: { id?: unknown; _id?: unknown }) {
+  return String(value.id ?? value._id);
 }
