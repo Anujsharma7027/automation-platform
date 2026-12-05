@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
@@ -52,13 +52,7 @@ export function BottomNav({ initial = 'home' }: { initial?: Exclude<TabKey, 'cre
 
     useEffect(() => {
         if (!tabWidth) return;
-        Animated.spring(slide, {
-            toValue: activeIndex * tabWidth,
-            damping: 22,
-            mass: 0.8,
-            stiffness: 240,
-            useNativeDriver: Platform.OS !== 'web',
-        }).start();
+        slide.setValue(activeIndex * tabWidth);
     }, [activeIndex, slide, tabWidth]);
 
     const onBarLayout = (event: LayoutChangeEvent) => {
@@ -87,7 +81,13 @@ export function BottomNav({ initial = 'home' }: { initial?: Exclude<TabKey, 'cre
                             accessibilityRole={tab.key === 'create' ? 'button' : 'tab'}
                             accessibilityState={{ selected }}
                             key={tab.key}
-                            onPress={() => (tab.key === 'create' ? router.push('/canvas') : setActive(tab.key))}
+                            onPress={() => {
+                                if (tab.key === 'create') return router.push('/canvas');
+                                setActive(tab.key);
+                                if (tab.key === initial) return;
+                                if (tab.key === 'activity') router.replace('/activity');
+                                else if (tab.key === 'home') router.replace('/dashboard');
+                            }}
                             style={({ pressed }) => [styles.tab, pressed && styles.pressed]}>
                             <View style={styles.iconBox}>
                                 <TabIcon active={selected} icon={tab.icon} tabKey={tab.key} />

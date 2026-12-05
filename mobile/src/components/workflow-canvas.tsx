@@ -482,36 +482,40 @@ function Dialog({ title, message, actions, onDismiss, busy }: {
 }) {
   const anim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    Animated.spring(anim, { toValue: 1, damping: 22, stiffness: 300, mass: 0.8, useNativeDriver: NATIVE }).start();
+    Animated.timing(anim, { toValue: 1, duration: 200, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start();
   }, [anim]);
+  const leaveThen = (fn: () => void) =>
+    Animated.timing(anim, { toValue: 0, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: NATIVE }).start(() => fn());
   return (
     <View style={[styles.overlayLayer, styles.dialogLayer]}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.dialogScrim, { opacity: anim }]}>
-        <Pressable accessibilityLabel="Dismiss" disabled={busy} onPress={onDismiss} style={{ flex: 1 }} />
+        <Pressable accessibilityLabel="Dismiss" disabled={busy} onPress={() => leaveThen(onDismiss)} style={{ flex: 1 }} />
       </Animated.View>
       <Animated.View
         accessibilityRole="alert"
-        style={[styles.dialog, { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }]}>
+        style={[styles.dialog, { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }] }]}>
         {USE_BLUR ? <BlurView intensity={50} style={StyleSheet.absoluteFill} tint="light" /> : null}
-        <Text style={styles.dialogTitle}>{title}</Text>
-        <Text style={styles.dialogMessage}>{message}</Text>
+        <View style={styles.dialogBody}>
+          <Text style={styles.dialogTitle}>{title}</Text>
+          <Text style={styles.dialogMessage}>{message}</Text>
+        </View>
         <View style={styles.dialogActions}>
-          {actions.map((action) => (
-            <Pressable
-              disabled={busy}
-              key={action.label}
-              onPress={action.onPress}
-              style={({ pressed }) => [
-                styles.dialogBtn,
-                action.tone === 'primary' && styles.dialogBtnPrimary,
-                action.tone === 'danger' && styles.dialogBtnDanger,
-                (pressed || busy) && styles.pressed,
-              ]}>
-              <Text style={[styles.dialogBtnText, (action.tone === 'primary' || action.tone === 'danger') && styles.dialogBtnTextStrong]}>
-                {action.label}
-              </Text>
-            </Pressable>
-          ))}
+          {actions.map((action, i) => {
+            const strong = action.tone === 'primary' || action.tone === 'danger';
+            return (
+              <Pressable
+                disabled={busy}
+                key={action.label}
+                onPress={() => (strong ? action.onPress() : leaveThen(action.onPress))}
+                style={({ pressed }) => [styles.dialogBtn, i > 0 && styles.dialogBtnDivider, pressed && styles.dialogBtnPressed]}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.dialogBtnText, strong && styles.dialogBtnTextStrong, action.tone === 'danger' && styles.dialogBtnTextDanger, busy && { opacity: 0.5 }]}>
+                  {action.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
       </Animated.View>
     </View>
@@ -2034,30 +2038,26 @@ const styles = StyleSheet.create({
   dialogLayer: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
   dialogScrim: { backgroundColor: 'rgba(14,15,17,0.28)' },
   dialog: {
-    width: '100%',
-    maxWidth: 340,
-    paddingTop: 22,
-    paddingHorizontal: 20,
-    paddingBottom: 16,
-    borderRadius: 26,
+    width: 270,
+    borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(20,21,24,0.05)',
     ...Platform.select({
-      android: { elevation: 16 },
-      web: { boxShadow: '0 20px 48px rgba(20,22,26,0.16)' },
-      default: { shadowColor: '#14161A', shadowOpacity: 0.16, shadowRadius: 28, shadowOffset: { width: 0, height: 14 } },
+      android: { elevation: 14 },
+      web: { boxShadow: '0 16px 40px rgba(20,22,26,0.14)' },
+      default: { shadowColor: '#14161A', shadowOpacity: 0.14, shadowRadius: 24, shadowOffset: { width: 0, height: 10 } },
     }),
   },
-  dialogTitle: { fontSize: 18, fontWeight: '700', color: '#141518', letterSpacing: -0.4, textAlign: 'center' },
-  dialogMessage: { marginTop: 8, fontSize: 13.5, lineHeight: 19, color: '#6B6D68', textAlign: 'center' },
-  dialogActions: { flexDirection: 'row', gap: 10, marginTop: 20 },
-  dialogBtn: { flex: 1, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(20,21,24,0.06)' },
-  dialogBtnPrimary: { backgroundColor: '#141518' },
-  dialogBtnDanger: { backgroundColor: '#D93D42' },
-  dialogBtnText: { fontSize: 14.5, fontWeight: '600', color: '#1B1C1E', letterSpacing: -0.2 },
-  dialogBtnTextStrong: { color: '#FFFFFF' },
+  dialogBody: { paddingTop: 18, paddingBottom: 16, paddingHorizontal: 18, alignItems: 'center' },
+  dialogTitle: { fontSize: 15, fontWeight: '600', color: '#141518', letterSpacing: -0.4, textAlign: 'center' },
+  dialogMessage: { marginTop: 4, fontSize: 12.5, lineHeight: 17, color: '#7A7C78', textAlign: 'center' },
+  dialogActions: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: '#F0F0EE' },
+  dialogBtn: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center' },
+  dialogBtnDivider: { borderLeftWidth: 1, borderLeftColor: '#F0F0EE' },
+  dialogBtnPressed: { backgroundColor: '#F6F6F4' },
+  dialogBtnText: { fontSize: 14, fontWeight: '500', color: '#6B6D68', letterSpacing: -0.2 },
+  dialogBtnTextStrong: { fontWeight: '600', color: '#141518' },
+  dialogBtnTextDanger: { color: '#D93D42' },
   notice: {
     position: 'absolute', left: 16, right: 16, zIndex: 40, flexDirection: 'row', alignItems: 'center', gap: 10,
     paddingVertical: 12, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DDE8E1',
