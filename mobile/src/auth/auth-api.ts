@@ -230,4 +230,7 @@ export const workflowsApi = {
   pause: (id: string) => api<Workflow>(`/workflows/${id}/pause`, { method: 'POST' }, true),
   runNow: (id: string) => api<WorkflowRun>(`/workflows/${id}/run`, { method: 'POST' }, true),
   runs: (id: string) => api<WorkflowRun[]>(`/workflows/${id}/runs?limit=10`, {}, true),
+  runStatus: (id: string, runId: string) => api<WorkflowRun>(
+    `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/status`, {}, true,
+  ),
 };

@@ -1249,7 +1249,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
       showNotice('Running your workflow…');
       for (let attempt = 0; attempt < 20; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
-        const latest = (await workflowsApi.runs(saved.id)).find((item) => item.id === started.id);
+        const latest = await workflowsApi.runStatus(saved.id, started.id);
         if (latest?.status === 'succeeded') { showNotice('Test run succeeded. Every step completed.'); return; }
         if (latest?.status === 'failed') { showNotice(latest.error ?? 'The test run failed.', true); return; }
       }

@@ -21,6 +21,8 @@ const MAX_POLL_FAILURES = 10;
 const MAX_PERMANENT_POLL_FAILURES = 3;
 const MAX_POLL_BACKOFF_MS = 60 * 60 * 1000;
 const STUCK_RUN_MS = 10 * 60 * 1000;
+const RECOVERY_SWEEP_INTERVAL_MS = 60 * 1000;
+const MAX_RECOVERY_BATCH = 100;
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const MAX_INPUT_BYTES = 64 * 1024;
 
@@ -43,6 +45,7 @@ function limitSize(value: Record<string, unknown>, maxBytes: number): Record<str
 @Injectable()
 export class WorkflowEngine {
   private readonly logger = new Logger(WorkflowEngine.name);
+  private nextRecoverySweepAt = 0;
 
   constructor(
     @InjectModel(Workflow.name) private readonly workflows: Model<Workflow>,
@@ -70,9 +73,10 @@ export class WorkflowEngine {
       { returnDocument: 'after', projection: { canvas: 0 } },
     ).exec();
     if (!workflow) {
-      const current = await this.workflows.findById(workflowId).select('status').exec();
-      if (!current || current.status !== 'active') await this.scheduler.unschedule(workflowId);
-      return; // Otherwise another worker holds the lease.
+      // Pausing, deleting and terminal poll failures already remove the scheduler.
+      // A miss here normally means another worker holds the lease or the workflow is
+      // backing off, so avoid doubling Mongo reads on the hottest path.
+      return;
     }
 
     try {
@@ -113,7 +117,7 @@ export class WorkflowEngine {
         $unset: { 'triggerState.lastError': '', 'triggerState.pollLockUntil': '', 'triggerState.nextPollAt': '' },
       }).exec();
       if (fresh.length) this.logger.log(`Workflow ${workflow.id}: ${fresh.length} new trigger item(s)`);
-      await this.requeueStuckRuns(workflow._id);
+      await this.requeueStuckRuns();
     } catch (error) {
       await this.recordPollFailure(workflow, error, now);
     }
@@ -273,11 +277,24 @@ export class WorkflowEngine {
     await this.scheduler.unschedule(workflowId.toString());
   }
 
-  /** Runs saved but never enqueued (e.g. Redis outage between the two writes). */
-  private async requeueStuckRuns(workflowId: Types.ObjectId) {
-    const stuck = await this.runs.find({ workflowId, status: 'queued', createdAt: { $lt: new Date(Date.now() - STUCK_RUN_MS) } })
-      .select('_id').limit(50).exec();
-    for (const run of stuck) await this.enqueue(run.id as string);
+  /**
+   * Runs saved but never enqueued (for example, Redis failed after Mongo committed).
+   * This is global and process-throttled: recovery work is independent of the workflow
+   * being polled, and must not add one Mongo query to every successful poll.
+   */
+  private async requeueStuckRuns() {
+    const now = Date.now();
+    if (now < this.nextRecoverySweepAt) return;
+    this.nextRecoverySweepAt = now + RECOVERY_SWEEP_INTERVAL_MS;
+    try {
+      const stuck = await this.runs.find({ status: 'queued', createdAt: { $lt: new Date(now - STUCK_RUN_MS) } })
+        .select('_id').limit(MAX_RECOVERY_BATCH).lean().exec();
+      await Promise.all(stuck.map((run) => this.enqueue(String(run._id))));
+    } catch (error) {
+      // Recovery failure must not turn a healthy provider poll into a workflow failure.
+      this.nextRecoverySweepAt = Math.min(this.nextRecoverySweepAt, Date.now() + 15_000);
+      this.logger.error(`Queued run recovery failed: ${errorMessage(error)}`);
+    }
   }
 
   private async enqueue(runId: string) {
