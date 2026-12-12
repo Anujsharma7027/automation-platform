@@ -236,7 +236,7 @@ export type WorkflowRun = {
 };
 export type HistoryRun = WorkflowRun & { workflowId: string; workflowName: string };
 export type HistoryStatus = 'succeeded' | 'failed' | 'running';
-export type HistoryQuery = { status?: HistoryStatus; workflowId?: string; from?: string; to?: string; before?: string; search?: string; limit?: number };
+export type HistoryQuery = { status?: HistoryStatus; workflowId?: string; workflowIds?: string; from?: string; to?: string; before?: string; search?: string; limit?: number };
 export type HistoryPage = {
   runs: HistoryRun[]; nextCursor: string | null; tasks: number;
   counts: { total: number; succeeded: number; failed: number; running: number };

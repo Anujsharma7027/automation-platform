@@ -159,9 +159,12 @@ export class WorkflowsService {
 
     const base: Record<string, unknown> = { userId: owner };
     const needle = query.search?.trim().toLowerCase();
-    if (query.workflowId) base.workflowId = new Types.ObjectId(query.workflowId);
-    else if (needle) {
-      base.workflowId = { $in: workflows.filter((workflow) => workflow.name.toLowerCase().includes(needle)).map((workflow) => workflow._id) };
+    if (query.workflowIds) base.workflowId = { $in: query.workflowIds.split(',').map((id) => new Types.ObjectId(id)) };
+    else if (query.workflowId) base.workflowId = new Types.ObjectId(query.workflowId);
+    if (needle) {
+      const matching = workflows.filter((workflow) => workflow.name.toLowerCase().includes(needle)).map((workflow) => workflow._id);
+      // Combined with any workflow filter, so search narrows within the selection.
+      base.$and = [{ workflowId: { $in: matching } }];
     }
     const range: Record<string, Date> = {};
     if (query.from) range.$gte = new Date(query.from);

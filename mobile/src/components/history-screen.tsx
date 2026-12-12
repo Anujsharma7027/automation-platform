@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Animated, BackHandler, Easing, Modal, Platform, Pressable, RefreshControl, ScrollView, SectionList, Share,
+  ActivityIndicator, Animated, BackHandler, Easing, Modal, Platform, Pressable, RefreshControl, ScrollView, SectionList,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   ApiError, HistoryPage, HistoryQuery, HistoryRun, HistoryStatus, integrationsApi, RunStepRecord, Workflow, WorkflowRun, workflowsApi,
 } from '@/auth/auth-api';
+import { useAuth } from '@/auth/auth-context';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
 
 type Icon = `${string}:${string}`;
-type DateRange = 'day' | 'week' | 'month' | 'all';
+type DatePreset = 'any' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
+type DateFilter = { key: DatePreset; from?: string; to?: string };
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -34,12 +37,39 @@ const STEP_STATUS: Record<RunStepRecord['status'], { label: string; color: strin
   pending: { label: 'Waiting', color: '#A0A0A0', icon: 'lucide:circle-dashed' },
   skipped: { label: 'Skipped', color: '#A0A0A0', icon: 'lucide:circle-slash' },
 };
-const RANGES: { key: DateRange; label: string; hours?: number }[] = [
-  { key: 'day', label: 'Last 24 hours', hours: 24 },
-  { key: 'week', label: 'Last 7 days', hours: 24 * 7 },
-  { key: 'month', label: 'Last 30 days', hours: 24 * 30 },
-  { key: 'all', label: 'All time' },
+// Runs are kept for 30 days, so presets stop there (like Zapier's history ranges).
+const DATE_PRESETS: { key: Exclude<DatePreset, 'custom'>; label: string }[] = [
+  { key: 'any', label: 'Any time' },
+  { key: 'today', label: 'Today' },
+  { key: 'yesterday', label: 'Yesterday' },
+  { key: '7d', label: 'Last 7 days' },
+  { key: '30d', label: 'Last 30 days' },
 ];
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const endOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+const shortDate = (d: Date) => d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+function dateBounds(filter: DateFilter): { from?: Date; to?: Date } {
+  const now = new Date();
+  const days = (n: number) => new Date(startOfDay(now).getTime() - n * 86_400_000);
+  switch (filter.key) {
+    case 'today': return { from: startOfDay(now) };
+    case 'yesterday': return { from: days(1), to: new Date(startOfDay(now).getTime() - 1) };
+    case '7d': return { from: days(6) };
+    case '30d': return { from: days(29) };
+    case 'custom': return { from: filter.from ? startOfDay(new Date(filter.from)) : undefined, to: filter.to ? endOfDay(new Date(filter.to)) : undefined };
+    default: return {};
+  }
+}
+
+function dateLabel(filter: DateFilter) {
+  if (filter.key === 'custom' && filter.from) {
+    const from = new Date(filter.from);
+    const to = filter.to ? new Date(filter.to) : from;
+    return from.toDateString() === to.toDateString() ? shortDate(from) : `${shortDate(from)} – ${shortDate(to)}`;
+  }
+  return filter.key === 'any' ? 'Date' : DATE_PRESETS.find((p) => p.key === filter.key)!.label;
+}
 
 const runState = (run: WorkflowRun): 'succeeded' | 'failed' | 'running' => (run.status === 'queued' || run.status === 'running' ? 'running' : run.status);
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -74,10 +104,6 @@ function displayValue(value: unknown): string {
   try { return JSON.stringify(value, null, 2); } catch { return String(value); }
 }
 
-function csvCell(value: string) {
-  return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
-}
-
 /** App key -> icon/name from the integrations catalog (loaded once, cached by the API layer). */
 function useAppCatalog() {
   const [apps, setApps] = useState<Record<string, { name: string; icon: Icon }>>({});
@@ -93,10 +119,12 @@ function useAppCatalog() {
 
 export function HistoryScreen() {
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
   const apps = useAppCatalog();
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [status, setStatus] = useState<HistoryStatus | undefined>();
-  const [range, setRange] = useState<DateRange>('week');
-  const [workflowId, setWorkflowId] = useState<string | undefined>();
+  const [date, setDate] = useState<DateFilter>({ key: 'any' });
+  const [workflowIds, setWorkflowIds] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [page, setPage] = useState<HistoryPage | null>(null);
@@ -105,22 +133,21 @@ export function HistoryScreen() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
-  const [sheet, setSheet] = useState<'workflow' | 'range' | null>(null);
+  const [sheet, setSheet] = useState<'status' | 'date' | 'workflows' | 'folders' | null>(null);
   const [openRun, setOpenRun] = useState<HistoryRun | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [replaying, setReplaying] = useState(false);
   const [toast, setToast] = useState('');
   const request = useRef(0);
 
-  const goBack = useCallback(() => (router.canGoBack() ? router.back() : router.replace('/activity')), []);
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (selected.size) { setSelected(new Set()); return true; }
-      goBack();
+      if (router.canGoBack()) router.back(); else router.replace('/activity');
       return true;
     });
     return () => sub.remove();
-  }, [goBack, selected.size]);
+  }, [selected.size]);
 
   useEffect(() => { workflowsApi.list().then(setWorkflows).catch(() => undefined); }, []);
   useEffect(() => {
@@ -129,12 +156,13 @@ export function HistoryScreen() {
   }, [search]);
 
   const query = useMemo<HistoryQuery>(() => {
-    const hours = RANGES.find((r) => r.key === range)?.hours;
+    const { from, to } = dateBounds(date);
     return {
-      status, workflowId, search: workflowId ? undefined : debounced || undefined, limit: PAGE_SIZE,
-      from: hours ? new Date(Date.now() - hours * 3_600_000).toISOString() : undefined,
+      status, search: debounced || undefined, limit: PAGE_SIZE,
+      workflowIds: workflowIds.length ? workflowIds.join(',') : undefined,
+      from: from?.toISOString(), to: to?.toISOString(),
     };
-  }, [status, workflowId, debounced, range]);
+  }, [status, debounced, date, workflowIds]);
 
   const load = useCallback(async (mode: 'initial' | 'refresh' | 'silent' = 'initial') => {
     const mine = ++request.current;
@@ -195,16 +223,6 @@ export function HistoryScreen() {
     void load('silent');
   };
 
-  const exportCsv = async () => {
-    if (!page?.runs.length) return;
-    const header = ['Started', 'Workflow', 'Status', 'Steps', 'Manual', 'Error'];
-    const rows = page.runs.map((run) => [
-      new Date(run.createdAt).toISOString(), run.workflowName, STATUS[runState(run)].label,
-      String(run.steps.length), run.manual ? 'yes' : 'no', run.error ?? '',
-    ].map(csvCell).join(','));
-    await Share.share({ title: 'Workflow history', message: [header.join(','), ...rows].join('\n') }).catch(() => undefined);
-  };
-
   const sections = useMemo(() => {
     const groups: { title: string; data: HistoryRun[] }[] = [];
     for (const run of page?.runs ?? []) {
@@ -216,10 +234,13 @@ export function HistoryScreen() {
   }, [page]);
 
   const counts = page?.counts;
-  const successRate = counts && counts.succeeded + counts.failed ? Math.round((counts.succeeded / (counts.succeeded + counts.failed)) * 100) : null;
+  const finished = counts ? counts.succeeded + counts.failed : 0;
+  const successRate = finished ? Math.round((counts!.succeeded / finished) * 100) : null;
   const selectedRuns = page?.runs.filter((run) => selected.has(run.id)) ?? [];
-  const workflowName = workflowId ? workflows.find((w) => w.id === workflowId)?.name ?? 'Workflow' : 'All workflows';
-  const rangeLabel = RANGES.find((r) => r.key === range)!.label;
+  const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
+  const anyFilter = !!status || date.key !== 'any' || workflowIds.length > 0;
+  const workflowLabel = workflowIds.length === 1 ? workflows.find((w) => w.id === workflowIds[0])?.name ?? '1 workflow' : `${workflowIds.length} workflows`;
+  const clearFilters = () => { setStatus(undefined); setDate({ key: 'any' }); setWorkflowIds([]); };
   const toggleSelect = (run: HistoryRun) => setSelected((prev) => {
     const next = new Set(prev);
     if (next.has(run.id)) next.delete(run.id); else next.add(run.id);
@@ -228,41 +249,42 @@ export function HistoryScreen() {
 
   const header = <View>
     <View style={styles.header}>
-      <Pressable accessibilityLabel="Back" accessibilityRole="button" hitSlop={6} onPress={goBack} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
-        <IconifyIcon color={INK} name="lucide:chevron-left" size={20} />
+      <Text accessibilityRole="header" style={styles.title}>History</Text>
+      <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')}
+        style={({ pressed }) => [styles.avatarButton, pressed && styles.pressed]}>
+        {user?.avatarUrl && !avatarFailed
+          ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
+          : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
       </Pressable>
-      <Pressable accessibilityLabel="Export history" accessibilityRole="button" disabled={!page?.runs.length} hitSlop={6} onPress={() => void exportCsv()}
-        style={({ pressed }) => [styles.circle, pressed && styles.pressed, !page?.runs.length && { opacity: 0.4 }]}>
-        <IconifyIcon color={INK} name="lucide:share" size={17} />
-      </Pressable>
-    </View>
-    <Text accessibilityRole="header" style={styles.title}>History</Text>
-    <Text style={styles.subtitle}>Every run of your workflows. Runs are kept for 30 days.</Text>
-
-    <View style={styles.cards}>
-      <Stat label="Runs" value={counts ? counts.total.toLocaleString() : '—'} />
-      <Stat label="Success rate" value={successRate === null ? '—' : `${successRate}%`} />
-      <Stat label="Tasks used" value={page ? page.tasks.toLocaleString() : '—'} />
     </View>
 
     <View style={styles.search}>
       <IconifyIcon color={MUTED} name="lucide:search" size={17} />
-      <TextInput autoCorrect={false} editable={!workflowId} onChangeText={setSearch} placeholder={workflowId ? workflowName : 'Search workflows'}
-        placeholderTextColor="#A0A0A0" returnKeyType="search" style={styles.searchInput} value={workflowId ? '' : search} />
-      {search && !workflowId ? <Pressable accessibilityLabel="Clear search" hitSlop={8} onPress={() => setSearch('')}>
+      <TextInput accessibilityLabel="Search runs by workflow" autoCorrect={false} onChangeText={setSearch} placeholder="Search by workflow name"
+        placeholderTextColor="#A3A3A3" returnKeyType="search" style={styles.searchInput} value={search} />
+      {search ? <Pressable accessibilityLabel="Clear search" hitSlop={8} onPress={() => setSearch('')}>
         <IconifyIcon color={MUTED} name="lucide:circle-x" size={16} />
       </Pressable> : null}
     </View>
 
-    <ScrollView contentContainerStyle={styles.chips} horizontal showsHorizontalScrollIndicator={false}>
-      <Chip active={!status} count={counts?.total} label="All" onPress={() => setStatus(undefined)} />
-      <Chip active={status === 'succeeded'} color={STATUS.succeeded.color} count={counts?.succeeded} label="Success" onPress={() => setStatus('succeeded')} />
-      <Chip active={status === 'failed'} color={STATUS.failed.color} count={counts?.failed} label="Error" onPress={() => setStatus('failed')} />
-      <Chip active={status === 'running'} color={STATUS.running.color} count={counts?.running} label="Running" onPress={() => setStatus('running')} />
+    <ScrollView contentContainerStyle={styles.filterBar} horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
+      <FilterChip active={!!status} icon="lucide:circle-check" label={status ? STATUS[status].label : 'Status'} onPress={() => setSheet('status')} />
+      <FilterChip active={date.key !== 'any'} icon="lucide:calendar" label={dateLabel(date)} onPress={() => setSheet('date')} />
+      <FilterChip active={workflowIds.length > 0} icon="lucide:workflow" label={workflowIds.length ? workflowLabel : 'Workflows'} onPress={() => setSheet('workflows')} />
+      <FilterChip active={false} icon="lucide:folder" label="Folders" onPress={() => setSheet('folders')} />
+      {anyFilter ? <Pressable accessibilityRole="button" hitSlop={6} onPress={clearFilters} style={({ pressed }) => [styles.clearChip, pressed && styles.pressed]}>
+        <Text style={styles.clearChipText}>Clear all</Text>
+      </Pressable> : null}
     </ScrollView>
-    <View style={styles.filterRow}>
-      <FilterButton active={!!workflowId} icon="lucide:workflow" label={workflowName} onPress={() => setSheet('workflow')} />
-      <FilterButton active={range !== 'week'} icon="lucide:calendar" label={rangeLabel} onPress={() => setSheet('range')} />
+
+    <View style={styles.stats}>
+      <StatCell label="Runs" value={counts ? counts.total.toLocaleString() : '–'} />
+      <View style={styles.statsDivider} />
+      <StatCell label="Successful" tone={STATUS.succeeded.color} value={counts ? counts.succeeded.toLocaleString() : '–'} />
+      <View style={styles.statsDivider} />
+      <StatCell label="Failed" tone={STATUS.failed.color} value={counts ? counts.failed.toLocaleString() : '–'} />
+      <View style={styles.statsDivider} />
+      <StatCell label="Success rate" value={successRate === null ? '–' : `${successRate}%`} />
     </View>
   </View>;
 
@@ -271,18 +293,24 @@ export function HistoryScreen() {
       <SectionList
         ListEmptyComponent={loading ? <View style={styles.state}><ActivityIndicator color={INK} /></View>
           : error ? <EmptyState action="Try again" icon="lucide:cloud-off" onAction={() => void load('initial')} text={error} title="Couldn’t load history" />
-          : <EmptyState icon="lucide:history" text={status || workflowId || debounced || range !== 'all' ? 'Try a different filter or time range.' : 'When your workflows run, each run shows up here.'} title="No runs yet" />}
+          : anyFilter || debounced ? <EmptyState action="Clear filters" icon="lucide:search-x" onAction={() => { clearFilters(); setSearch(''); }} text="No runs match these filters. Try a wider time range or another workflow." title="No matching runs" />
+          : <EmptyState icon="lucide:history" text="Each time one of your workflows runs, it shows up here with its data and result." title="No runs yet" />}
         ListFooterComponent={loadingMore ? <View style={{ paddingVertical: 20 }}><ActivityIndicator color={INK} /></View> : null}
         ListHeaderComponent={header}
         contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 16), paddingBottom: Math.max(insets.bottom, 16) + (selected.size ? 96 : 24) }]}
         keyExtractor={(run) => run.id}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
         onEndReached={() => void loadMore()}
         onEndReachedThreshold={0.4}
         refreshControl={<RefreshControl onRefresh={() => void load('refresh')} refreshing={refreshing} tintColor={INK} />}
         renderItem={({ item, index, section }) => <RunRow apps={apps} first={index === 0} last={index === section.data.length - 1} run={item}
           onLongPress={() => toggleSelect(item)} onPress={() => (selected.size ? toggleSelect(item) : setOpenRun(item))}
           selected={selected.has(item.id)} selecting={selected.size > 0} />}
-        renderSectionHeader={({ section }) => <Text style={styles.sectionTitle}>{section.title}</Text>}
+        renderSectionHeader={({ section }) => <View style={styles.sectionHead}>
+          <Text style={styles.sectionTitle}>{section.title}</Text>
+          <Text style={styles.sectionCount}>{section.data.length}</Text>
+        </View>}
         sections={sections}
         showsVerticalScrollIndicator={false}
         stickySectionHeadersEnabled={false}
@@ -303,49 +331,37 @@ export function HistoryScreen() {
         <Text style={styles.toastText}>{toast}</Text>
       </View> : null}
 
-      {sheet === 'workflow' ? <OptionSheet onClose={() => setSheet(null)} title="Workflow" options={[
-        { key: '', label: 'All workflows', icon: 'lucide:layers', selected: !workflowId },
-        ...workflows.map((w) => ({ key: w.id, label: w.name, icon: 'lucide:workflow' as Icon, hint: w.status === 'active' ? 'On' : w.status === 'paused' ? 'Paused' : w.status === 'error' ? 'Needs attention' : 'Draft', selected: w.id === workflowId })),
-      ]} onSelect={(key) => { setWorkflowId(key || undefined); setSearch(''); }} /> : null}
-      {sheet === 'range' ? <OptionSheet onClose={() => setSheet(null)} title="Time range"
-        options={RANGES.map((r) => ({ key: r.key, label: r.label, icon: 'lucide:calendar' as Icon, selected: r.key === range }))}
-        onSelect={(key) => setRange(key as DateRange)} /> : null}
+      {sheet === 'status' ? <OptionSheet onClose={() => setSheet(null)} title="Status" options={[
+        { key: '', label: 'All runs', icon: 'lucide:layers', hint: counts ? `${counts.total.toLocaleString()} runs` : undefined, selected: !status },
+        { key: 'succeeded', label: 'Successful', icon: 'lucide:circle-check', tone: STATUS.succeeded.color, hint: counts ? `${counts.succeeded.toLocaleString()} runs` : undefined, selected: status === 'succeeded' },
+        { key: 'failed', label: 'Failed', icon: 'lucide:circle-x', tone: STATUS.failed.color, hint: counts ? `${counts.failed.toLocaleString()} runs` : undefined, selected: status === 'failed' },
+        { key: 'running', label: 'In progress', icon: 'lucide:loader', tone: STATUS.running.color, hint: counts ? `${counts.running.toLocaleString()} runs` : undefined, selected: status === 'running' },
+      ]} onSelect={(key) => setStatus((key || undefined) as HistoryStatus | undefined)} /> : null}
+      {sheet === 'date' ? <DateSheet onApply={setDate} onClose={() => setSheet(null)} value={date} /> : null}
+      {sheet === 'workflows' ? <WorkflowsSheet onApply={setWorkflowIds} onClose={() => setSheet(null)} value={workflowIds} workflows={workflows} /> : null}
+      {sheet === 'folders' ? <FoldersSheet onClose={() => setSheet(null)} /> : null}
       {openRun ? <RunDetailSheet apps={apps} onClose={() => setOpenRun(null)} onReplay={(run) => { setOpenRun(null); void replay([run]); }} run={openRun} /> : null}
     </View>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return <View style={styles.card}>
-    <Text style={styles.cardLabel}>{label}</Text>
-    <Text numberOfLines={1} style={styles.cardValue}>{value}</Text>
+function StatCell({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return <View style={styles.statCell}>
+    <Text numberOfLines={1} style={styles.statValue}>{value}</Text>
+    <View style={styles.statLabelRow}>
+      {tone ? <View style={[styles.statDot, { backgroundColor: tone }]} /> : null}
+      <Text numberOfLines={1} style={styles.statLabel}>{label}</Text>
+    </View>
   </View>;
 }
 
-function Chip({ label, count, active, color, onPress }: { label: string; count?: number; active: boolean; color?: string; onPress: () => void }) {
-  return <Pressable accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={onPress} style={({ pressed }) => [styles.chip, active && styles.chipActive, pressed && styles.pressed]}>
-    {color ? <View style={[styles.chipDot, { backgroundColor: color }]} /> : null}
-    <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
-    {count !== undefined ? <Text style={[styles.chipCount, active && styles.chipCountActive]}>{count.toLocaleString()}</Text> : null}
+function FilterChip({ icon, label, active, onPress }: { icon: Icon; label: string; active: boolean; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityState={{ selected: active }} onPress={onPress}
+    style={({ pressed }) => [styles.chip, active && styles.chipActive, pressed && styles.pressed]}>
+    <IconifyIcon color={active ? '#FFFFFF' : INK} name={icon} size={14} />
+    <Text numberOfLines={1} style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+    <IconifyIcon color={active ? 'rgba(255,255,255,0.7)' : MUTED} name="lucide:chevron-down" size={14} />
   </Pressable>;
-}
-
-function FilterButton({ icon, label, active, onPress }: { icon: Icon; label: string; active: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.filter, active && styles.filterActive, pressed && styles.pressed]}>
-    <IconifyIcon color={INK} name={icon} size={15} />
-    <Text numberOfLines={1} style={styles.filterText}>{label}</Text>
-    <IconifyIcon color={MUTED} name="lucide:chevron-down" size={15} />
-  </Pressable>;
-}
-
-function AppStack({ apps, keys }: { apps: Record<string, { icon: Icon }>; keys: string[] }) {
-  const unique = [...new Set(keys)].slice(0, 3);
-  if (!unique.length) return <View style={styles.appBubble}><IconifyIcon color={MUTED} name="lucide:zap" size={18} /></View>;
-  return <View style={[styles.appStack, { width: 40 + (unique.length - 1) * 14 }]}>
-    {unique.map((key, i) => <View key={key} style={[styles.appBubble, styles.appBubbleStacked, { left: i * 14, zIndex: 10 - i }]}>
-      <IconifyIcon name={apps[key]?.icon ?? 'lucide:box'} size={18} />
-    </View>)}
-  </View>;
 }
 
 function StatusBadge({ run }: { run: WorkflowRun }) {
@@ -356,26 +372,33 @@ function StatusBadge({ run }: { run: WorkflowRun }) {
   </View>;
 }
 
-function RunRow({ run, apps, onPress, onLongPress, selected, selecting, first, last }: {
+function RunRow({ run, apps, onPress, onLongPress, selected, selecting }: {
   run: HistoryRun; apps: Record<string, { icon: Icon }>; onPress: () => void; onLongPress: () => void;
-  selected: boolean; selecting: boolean; first: boolean; last: boolean;
+  selected: boolean; selecting: boolean; first?: boolean; last?: boolean;
 }) {
+  const state = runState(run);
+  const tone = STATUS[state];
+  const firstApp = run.steps[0]?.app;
   const done = run.steps.filter((step) => step.status === 'succeeded').length;
-  return <Pressable accessibilityHint="Opens run details" accessibilityRole="button" accessibilityState={{ selected }} delayLongPress={300}
-    onLongPress={onLongPress} onPress={onPress}
-    style={({ pressed }) => [styles.row, first && styles.rowFirst, last && styles.rowLast, selected && styles.rowSelected, pressed && { backgroundColor: '#EFEFEF' }]}>
+  return <Pressable accessibilityHint="Opens run details" accessibilityLabel={`${run.workflowName}, ${tone.label}`} accessibilityRole="button"
+    accessibilityState={{ selected }} delayLongPress={300} onLongPress={onLongPress} onPress={onPress}
+    style={({ pressed }) => [styles.row, selected && styles.rowSelected, pressed && !selected && styles.rowPressed]}>
     {selecting ? <View style={[styles.checkbox, selected && styles.checkboxOn]}>
       {selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}
     </View> : null}
-    <AppStack apps={apps} keys={run.steps.map((step) => step.app)} />
+    <View style={styles.rowIcon}>
+      <IconifyIcon color={firstApp && apps[firstApp] ? undefined : MUTED} name={(firstApp && apps[firstApp]?.icon) || 'lucide:zap'} size={20} />
+      <View style={[styles.rowStatus, { backgroundColor: tone.color }]}>
+        {state === 'running' ? <View style={styles.rowStatusPulse} /> : <IconifyIcon color="#FFFFFF" name={tone.icon} size={9} />}
+      </View>
+    </View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text numberOfLines={1} style={styles.rowTitle}>{run.workflowName}</Text>
-      <Text numberOfLines={1} style={styles.rowMeta}>
-        {time(run.createdAt)} · {done}/{run.steps.length} {run.steps.length === 1 ? 'step' : 'steps'}{run.manual ? ' · Manual' : ''}
-      </Text>
-      {run.error ? <Text numberOfLines={1} style={styles.rowError}>{run.error}</Text> : null}
+      {run.error
+        ? <Text numberOfLines={1} style={styles.rowError}>{run.error}</Text>
+        : <Text numberOfLines={1} style={styles.rowMeta}>{state === 'running' ? 'Running…' : `${done} of ${run.steps.length} ${run.steps.length === 1 ? 'step' : 'steps'}`}{run.manual ? ' · Manual' : ''}</Text>}
     </View>
-    <StatusBadge run={run} />
+    <Text style={styles.rowTime}>{time(run.createdAt)}</Text>
   </Pressable>;
 }
 
@@ -404,30 +427,188 @@ function Sheet({ onClose, children, tall = false }: { onClose: () => void; child
     <Animated.View style={[styles.scrim, { opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] }) }]}>
       <Pressable accessibilityLabel="Close" onPress={close} style={{ flex: 1 }} />
     </Animated.View>
-    <Animated.View style={[styles.sheet, tall && styles.sheetTall, { bottom: Math.max(insets.bottom, 8), transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [600, 0] }) }] }]}>
+    <Animated.View style={[styles.sheet, tall && styles.sheetTall, { bottom: Math.max(insets.bottom, 8), transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [700, 0] }) }] }]}>
       <View style={styles.grabber} />
       {children(close)}
     </Animated.View>
   </Modal>;
 }
 
+function SheetHeader({ title, action, onAction }: { title: string; action?: string; onAction?: () => void }) {
+  return <View style={styles.sheetHead}>
+    <View style={styles.sheetHeadSide} />
+    <Text style={styles.sheetTitle}>{title}</Text>
+    <View style={[styles.sheetHeadSide, { alignItems: 'flex-end' }]}>
+      {action ? <Pressable accessibilityRole="button" hitSlop={8} onPress={onAction}><Text style={styles.sheetAction}>{action}</Text></Pressable> : null}
+    </View>
+  </View>;
+}
+
 function OptionSheet({ title, options, onSelect, onClose }: {
-  title: string; options: { key: string; label: string; icon: Icon; hint?: string; selected: boolean }[];
+  title: string; options: { key: string; label: string; icon: Icon; hint?: string; tone?: string; selected: boolean }[];
   onSelect: (key: string) => void; onClose: () => void;
 }) {
   return <Sheet onClose={onClose}>{(close) => <>
-    <Text style={styles.sheetTitle}>{title}</Text>
-    <ScrollView contentContainerStyle={{ gap: 6, paddingBottom: 4 }} showsVerticalScrollIndicator={false} style={{ maxHeight: 420 }}>
-      {options.map((option) => <Pressable accessibilityRole="menuitem" accessibilityState={{ selected: option.selected }} key={option.key || 'all'}
-        onPress={() => { onSelect(option.key); close(); }} style={({ pressed }) => [styles.option, option.selected && styles.optionOn, pressed && styles.pressed]}>
-        <View style={styles.optionIcon}><IconifyIcon color={INK} name={option.icon} size={16} /></View>
-        <View style={{ flex: 1 }}>
-          <Text numberOfLines={1} style={styles.optionText}>{option.label}</Text>
-          {option.hint ? <Text style={styles.optionHint}>{option.hint}</Text> : null}
+    <SheetHeader title={title} />
+    <View style={{ gap: 6 }}>
+      {options.map((option) => <OptionRow hint={option.hint} icon={option.icon} key={option.key || 'all'} label={option.label}
+        onPress={() => { onSelect(option.key); close(); }} selected={option.selected} tone={option.tone} />)}
+    </View>
+  </>}</Sheet>;
+}
+
+function OptionRow({ label, hint, icon, tone, selected, onPress, multi = false }: {
+  label: string; hint?: string; icon?: Icon; tone?: string; selected: boolean; onPress: () => void; multi?: boolean;
+}) {
+  return <Pressable accessibilityRole={multi ? 'checkbox' : 'radio'} accessibilityState={multi ? { checked: selected } : { selected }} onPress={onPress}
+    style={({ pressed }) => [styles.option, selected && styles.optionOn, pressed && styles.pressed]}>
+    {icon ? <View style={styles.optionIcon}><IconifyIcon color={tone ?? INK} name={icon} size={16} /></View> : null}
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text numberOfLines={1} style={styles.optionText}>{label}</Text>
+      {hint ? <Text numberOfLines={1} style={styles.optionHint}>{hint}</Text> : null}
+    </View>
+    {multi
+      ? <View style={[styles.checkbox, selected && styles.checkboxOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}</View>
+      : <View style={[styles.radio, selected && styles.radioOn]}>{selected ? <View style={styles.radioDot} /> : null}</View>}
+  </Pressable>;
+}
+
+function SheetFooter({ primary, onPrimary, secondary, onSecondary, disabled }: {
+  primary: string; onPrimary: () => void; secondary?: string; onSecondary?: () => void; disabled?: boolean;
+}) {
+  return <View style={styles.sheetFooter}>
+    {secondary ? <Pressable accessibilityRole="button" onPress={onSecondary} style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
+      <Text style={styles.secondaryText}>{secondary}</Text>
+    </Pressable> : null}
+    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPrimary} style={({ pressed }) => [styles.primaryBtn, disabled && { opacity: 0.4 }, pressed && styles.pressed]}>
+      <Text style={styles.primaryText}>{primary}</Text>
+    </Pressable>
+  </View>;
+}
+
+const WEEK = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+/** Presets plus a custom range picked on a month calendar. */
+function DateSheet({ value, onApply, onClose }: { value: DateFilter; onApply: (value: DateFilter) => void; onClose: () => void }) {
+  const [custom, setCustom] = useState(value.key === 'custom');
+  const [from, setFrom] = useState<Date | null>(value.from ? new Date(value.from) : null);
+  const [to, setTo] = useState<Date | null>(value.to ? new Date(value.to) : null);
+  const today = startOfDay(new Date());
+  const [month, setMonth] = useState(() => { const d = from ?? today; return new Date(d.getFullYear(), d.getMonth(), 1); });
+
+  const pick = (day: Date) => {
+    if (!from || to) { setFrom(day); setTo(null); return; }
+    if (day < from) { setTo(from); setFrom(day); } else setTo(day);
+  };
+  const cells = useMemo(() => {
+    const lead = (month.getDay() + 6) % 7;
+    const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+    return [...Array.from({ length: lead }, () => null), ...Array.from({ length: days }, (_, i) => new Date(month.getFullYear(), month.getMonth(), i + 1))];
+  }, [month]);
+  const atCurrentMonth = month.getFullYear() === today.getFullYear() && month.getMonth() === today.getMonth();
+
+  return <Sheet onClose={onClose}>{(close) => <>
+    <SheetHeader action={custom ? 'Presets' : undefined} onAction={() => setCustom(false)} title={custom ? 'Custom range' : 'Date'} />
+    {!custom ? <View style={{ gap: 6 }}>
+      {DATE_PRESETS.map((preset) => <OptionRow key={preset.key} label={preset.label} onPress={() => { onApply({ key: preset.key }); close(); }} selected={value.key === preset.key} />)}
+      <OptionRow hint={value.key === 'custom' ? dateLabel(value) : 'Pick start and end dates'} label="Custom range" onPress={() => setCustom(true)} selected={value.key === 'custom'} />
+    </View> : <>
+      <View style={styles.rangeSummary}>
+        <View style={[styles.rangeBox, !from && styles.rangeBoxActive]}>
+          <Text style={styles.rangeLabel}>From</Text>
+          <Text style={styles.rangeValue}>{from ? shortDate(from) : 'Select'}</Text>
         </View>
-        {option.selected ? <IconifyIcon color={INK} name="lucide:check" size={17} /> : null}
-      </Pressable>)}
+        <IconifyIcon color={MUTED} name="lucide:arrow-right" size={16} />
+        <View style={[styles.rangeBox, !!from && !to && styles.rangeBoxActive]}>
+          <Text style={styles.rangeLabel}>To</Text>
+          <Text style={styles.rangeValue}>{to ? shortDate(to) : from ? 'Select' : '—'}</Text>
+        </View>
+      </View>
+      <View style={styles.calHead}>
+        <Pressable accessibilityLabel="Previous month" hitSlop={8} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} style={styles.calNav}>
+          <IconifyIcon color={INK} name="lucide:chevron-left" size={18} />
+        </Pressable>
+        <Text style={styles.calMonth}>{month.toLocaleDateString([], { month: 'long', year: 'numeric' })}</Text>
+        <Pressable accessibilityLabel="Next month" disabled={atCurrentMonth} hitSlop={8} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
+          style={[styles.calNav, atCurrentMonth && { opacity: 0.3 }]}>
+          <IconifyIcon color={INK} name="lucide:chevron-right" size={18} />
+        </Pressable>
+      </View>
+      <View style={styles.calGrid}>
+        {WEEK.map((d, i) => <Text key={`${d}${i}`} style={styles.calWeekday}>{d}</Text>)}
+        {cells.map((day, i) => {
+          if (!day) return <View key={`e${i}`} style={styles.calCell} />;
+          const future = day > today;
+          const isFrom = !!from && day.getTime() === from.getTime();
+          const isTo = !!to && day.getTime() === to.getTime();
+          const inRange = !!from && !!to && day > from && day < to;
+          const isToday = day.getTime() === today.getTime();
+          return <View key={day.toISOString()} style={[styles.calCell, inRange && styles.calInRange, isFrom && to && styles.calRangeStart, isTo && styles.calRangeEnd]}>
+            <Pressable accessibilityLabel={day.toDateString()} accessibilityState={{ selected: isFrom || isTo, disabled: future }} disabled={future} onPress={() => pick(day)}
+              style={[styles.calDay, (isFrom || isTo) && styles.calDayOn]}>
+              <Text style={[styles.calDayText, future && { color: '#CFCFCF' }, (isFrom || isTo) && { color: '#FFFFFF', fontWeight: '600' }]}>{day.getDate()}</Text>
+              {isToday && !(isFrom || isTo) ? <View style={styles.calToday} /> : null}
+            </Pressable>
+          </View>;
+        })}
+      </View>
+      <Text style={styles.calNote}>Run history is kept for 30 days.</Text>
+      <SheetFooter disabled={!from} onPrimary={() => { if (from) { onApply({ key: 'custom', from: from.toISOString(), to: (to ?? from).toISOString() }); close(); } }}
+        onSecondary={() => { setFrom(null); setTo(null); }} primary="Apply" secondary="Reset" />
+    </>}
+  </>}</Sheet>;
+}
+
+const WORKFLOW_STATE: Record<Workflow['status'], { label: string; color: string }> = {
+  active: { label: 'On', color: '#1F8A5B' },
+  paused: { label: 'Paused', color: '#A0A0A0' },
+  error: { label: 'Needs attention', color: '#D93D42' },
+  draft: { label: 'Draft', color: '#A0A0A0' },
+};
+
+function WorkflowsSheet({ workflows, value, onApply, onClose }: { workflows: Workflow[]; value: string[]; onApply: (ids: string[]) => void; onClose: () => void }) {
+  const [picked, setPicked] = useState<Set<string>>(new Set(value));
+  const [query, setQuery] = useState('');
+  const needle = query.trim().toLowerCase();
+  const shown = needle ? workflows.filter((w) => w.name.toLowerCase().includes(needle)) : workflows;
+  const toggle = (id: string) => setPicked((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+
+  return <Sheet onClose={onClose} tall>{(close) => <>
+    <SheetHeader action={picked.size ? 'Clear' : undefined} onAction={() => setPicked(new Set())} title="Workflows" />
+    <View style={[styles.search, { marginTop: 0, marginBottom: 10 }]}>
+      <IconifyIcon color={MUTED} name="lucide:search" size={16} />
+      <TextInput autoCorrect={false} onChangeText={setQuery} placeholder="Search workflows" placeholderTextColor="#A3A3A3" style={styles.searchInput} value={query} />
+    </View>
+    <ScrollView contentContainerStyle={{ gap: 6, paddingBottom: 4 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
+      {shown.map((w) => {
+        const state = WORKFLOW_STATE[w.status];
+        return <OptionRow hint={state.label} icon="lucide:workflow" key={w.id} label={w.name} multi onPress={() => toggle(w.id)} selected={picked.has(w.id)} tone={state.color} />;
+      })}
+      {!shown.length ? <Text style={[styles.stateText, { marginTop: 24 }]}>{workflows.length ? `No workflows match “${query.trim()}”.` : 'You have no workflows yet.'}</Text> : null}
     </ScrollView>
+    <SheetFooter onPrimary={() => { onApply([...picked]); close(); }} primary={picked.size ? `Show ${picked.size} ${picked.size === 1 ? 'workflow' : 'workflows'}` : 'Show all workflows'} />
+  </>}</Sheet>;
+}
+
+/** Folder filter UI; folders are not stored yet, so this explains the feature and stays inert. */
+function FoldersSheet({ onClose }: { onClose: () => void }) {
+  return <Sheet onClose={onClose}>{(close) => <>
+    <SheetHeader title="Folders" />
+    <View style={styles.folderEmpty}>
+      <View style={styles.folderArt}>
+        <View style={[styles.folderTile, { transform: [{ rotate: '-8deg' }, { translateX: -14 }] }]}><IconifyIcon color="#B5B5B5" name="lucide:folder" size={22} /></View>
+        <View style={[styles.folderTile, styles.folderTileFront]}><IconifyIcon color={INK} name="lucide:folder-open" size={24} /></View>
+        <View style={[styles.folderTile, { transform: [{ rotate: '8deg' }, { translateX: 14 }] }]}><IconifyIcon color="#B5B5B5" name="lucide:folder" size={22} /></View>
+      </View>
+      <View style={styles.soonPill}><Text style={styles.soonText}>Coming soon</Text></View>
+      <Text style={styles.stateTitle}>Organise workflows into folders</Text>
+      <Text style={styles.stateText}>Group related workflows, then filter history by folder to see every run for a project or team at once.</Text>
+    </View>
+    <View style={{ gap: 6, opacity: 0.45 }} pointerEvents="none">
+      <OptionRow icon="lucide:folder" label="Marketing" hint="0 workflows" multi onPress={() => undefined} selected={false} />
+      <OptionRow icon="lucide:folder" label="Sales" hint="0 workflows" multi onPress={() => undefined} selected={false} />
+    </View>
+    <SheetFooter onPrimary={close} primary="Got it" />
   </>}</Sheet>;
 }
 
@@ -534,51 +715,60 @@ const t = { color: INK, fontFamily: Fonts.sans } as const;
 const styles = StyleSheet.create({
   screen: { backgroundColor: '#FFFFFF', flex: 1 },
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
-  header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
-  circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
   pressed: { opacity: 0.6 },
-  title: { ...t, fontSize: 32, fontWeight: '800', letterSpacing: -1.2, marginTop: 4 },
-  subtitle: { ...t, color: MUTED, fontSize: 13, marginTop: 4 },
 
-  cards: { flexDirection: 'row', gap: 8, marginTop: 20 },
-  card: { backgroundColor: SURFACE, borderRadius: 16, flex: 1, gap: 10, paddingHorizontal: 12, paddingVertical: 14 },
-  cardLabel: { ...t, color: '#333333', fontSize: 12 },
-  cardValue: { ...t, fontSize: 19, letterSpacing: -0.4 },
+  // Header mirrors the Activity page: large title left, profile right.
+  header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
+  title: { ...t, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
+  avatarButton: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
+  avatarImage: { borderRadius: 17, height: 34, width: 34 },
+  avatarFallback: { alignItems: 'center', backgroundColor: '#1D1D1F', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
+  avatarText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 12, fontWeight: '700' },
 
-  search: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 14, flexDirection: 'row', gap: 10, height: 46, marginTop: 16, paddingHorizontal: 14 },
+  search: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 14, flexDirection: 'row', gap: 10, height: 46, marginTop: 8, paddingHorizontal: 14 },
   searchInput: { ...t, flex: 1, fontSize: 15, height: '100%', outlineStyle: 'none' } as object,
-  chips: { gap: 8, paddingTop: 12 },
-  chip: { alignItems: 'center', borderColor: '#EAEAEA', borderRadius: 999, borderWidth: 1, flexDirection: 'row', gap: 6, height: 36, paddingHorizontal: 14 },
-  chipActive: { backgroundColor: INK, borderColor: INK },
-  chipDot: { borderRadius: 4, height: 7, width: 7 },
-  chipText: { ...t, fontSize: 13, fontWeight: '600' },
-  chipTextActive: { color: '#FFFFFF' },
-  chipCount: { ...t, color: MUTED, fontSize: 12 },
-  chipCountActive: { color: 'rgba(255,255,255,0.7)' },
-  filterRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
-  filter: { alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 12, borderWidth: 1, flex: 1, flexDirection: 'row', gap: 8, height: 40, paddingHorizontal: 12 },
-  filterActive: { backgroundColor: '#FFFFFF', borderColor: INK },
-  filterText: { ...t, flex: 1, fontSize: 13, fontWeight: '500' },
 
-  sectionTitle: { ...t, color: MUTED, fontSize: 13, fontWeight: '600', marginBottom: 8, marginTop: 24 },
-  row: { alignItems: 'center', backgroundColor: SURFACE, flexDirection: 'row', gap: 12, marginBottom: 2, padding: 12, paddingRight: 14 },
-  rowFirst: { borderTopLeftRadius: 18, borderTopRightRadius: 18 },
-  rowLast: { borderBottomLeftRadius: 18, borderBottomRightRadius: 18, marginBottom: 0 },
-  rowSelected: { backgroundColor: '#ECECEC' },
-  rowTitle: { ...t, fontSize: 15, fontWeight: '500' },
-  rowMeta: { ...t, color: MUTED, fontSize: 12, marginTop: 2 },
-  rowError: { ...t, color: '#D93D42', fontSize: 12, marginTop: 3 },
-  checkbox: { alignItems: 'center', borderColor: '#C8C8C8', borderRadius: 11, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
+  filterScroll: { marginHorizontal: -16, marginTop: 12 },
+  filterBar: { alignItems: 'center', gap: 8, paddingHorizontal: 16 },
+  chip: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#E6E6E6', borderRadius: 999, borderWidth: 1, flexDirection: 'row', gap: 6, height: 36, maxWidth: 220, paddingLeft: 12, paddingRight: 10 },
+  chipActive: { backgroundColor: INK, borderColor: INK },
+  chipText: { ...t, flexShrink: 1, fontSize: 13, fontWeight: '500' },
+  chipTextActive: { color: '#FFFFFF' },
+  clearChip: { height: 36, justifyContent: 'center', paddingHorizontal: 6 },
+  clearChipText: { ...t, fontSize: 13, fontWeight: '600', textDecorationLine: 'underline' },
+
+  stats: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 18, flexDirection: 'row', marginTop: 16, paddingVertical: 14 },
+  statCell: { alignItems: 'center', flex: 1, paddingHorizontal: 4 },
+  statValue: { ...t, fontSize: 18, fontWeight: '600', letterSpacing: -0.5 },
+  statLabelRow: { alignItems: 'center', flexDirection: 'row', gap: 5, marginTop: 3 },
+  statDot: { borderRadius: 3, height: 6, width: 6 },
+  statLabel: { ...t, color: MUTED, fontSize: 11.5 },
+  statsDivider: { backgroundColor: '#E4E4E4', height: 28, width: StyleSheet.hairlineWidth },
+
+  sectionHead: { alignItems: 'baseline', flexDirection: 'row', gap: 8, marginBottom: 10, marginTop: 26, paddingHorizontal: 2 },
+  sectionTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  sectionCount: { ...t, color: '#A0A0A0', fontSize: 13 },
+  row: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EFEFEF', borderRadius: 20, borderWidth: 1, flexDirection: 'row', gap: 12, marginBottom: 8, padding: 12, paddingRight: 16 },
+  rowPressed: { backgroundColor: '#FAFAFA' },
+  rowSelected: { backgroundColor: SURFACE, borderColor: INK },
+  rowIcon: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 22, height: 44, justifyContent: 'center', width: 44 },
+  rowStatus: { alignItems: 'center', borderColor: '#FFFFFF', borderRadius: 9, borderWidth: 2, bottom: -2, height: 18, justifyContent: 'center', position: 'absolute', right: -2, width: 18 },
+  rowStatusPulse: { backgroundColor: '#FFFFFF', borderRadius: 2, height: 4, width: 4 },
+  rowTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  rowMeta: { ...t, color: MUTED, fontSize: 12.5, marginTop: 3 },
+  rowError: { ...t, color: '#D93D42', fontSize: 12.5, marginTop: 3 },
+  rowTime: { ...t, color: MUTED, fontSize: 12.5 },
+  checkbox: { alignItems: 'center', borderColor: '#C8C8C8', borderRadius: 7, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
   checkboxOn: { backgroundColor: INK, borderColor: INK },
-  appStack: { height: 40 },
-  appBubble: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 20, height: 40, justifyContent: 'center', width: 40 },
-  appBubbleStacked: { borderColor: SURFACE, borderWidth: 2, position: 'absolute', top: 0 },
+  radio: { alignItems: 'center', borderColor: '#C8C8C8', borderRadius: 11, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
+  radioOn: { borderColor: INK, borderWidth: 6 },
+  radioDot: { backgroundColor: '#FFFFFF', borderRadius: 3, height: 6, width: 6 },
   badge: { alignItems: 'center', borderRadius: 999, flexDirection: 'row', gap: 4, height: 24, paddingHorizontal: 9 },
   badgeText: { fontFamily: Fonts.sans, fontSize: 12, fontWeight: '600' },
 
   state: { alignItems: 'center', paddingHorizontal: 24, paddingVertical: 56 },
   stateIcon: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 26, height: 52, justifyContent: 'center', width: 52 },
-  stateTitle: { ...t, fontSize: 17, fontWeight: '700', letterSpacing: -0.3, marginTop: 14 },
+  stateTitle: { ...t, fontSize: 17, fontWeight: '700', letterSpacing: -0.3, marginTop: 14, textAlign: 'center' },
   stateText: { ...t, color: MUTED, fontSize: 13, lineHeight: 19, marginTop: 6, textAlign: 'center' },
   stateBtn: { backgroundColor: INK, borderRadius: 22, height: 44, justifyContent: 'center', marginTop: 16, paddingHorizontal: 22 },
   stateBtnText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 14, fontWeight: '600' },
@@ -594,19 +784,51 @@ const styles = StyleSheet.create({
   toast: { alignSelf: 'center', backgroundColor: '#2A2B2F', borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, position: 'absolute' },
   toastText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 13, fontWeight: '500' },
 
+  // Sheets share the canvas drawer card: inset, 40px corners, soft shadow.
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: '#0E0F11' } as object,
   sheet: {
-    backgroundColor: '#FFFFFF', borderCurve: 'continuous', borderRadius: 40, left: 8, paddingBottom: 18, paddingHorizontal: 20, position: 'absolute', right: 8,
+    backgroundColor: '#FFFFFF', borderCurve: 'continuous', borderRadius: 40, left: 8, maxHeight: '88%', paddingBottom: 18, paddingHorizontal: 20, position: 'absolute', right: 8,
     boxShadow: '0 12px 40px rgba(16,17,20,0.16)',
   } as object,
   sheetTall: { height: '82%' },
-  grabber: { alignSelf: 'center', backgroundColor: '#E4E4E4', borderRadius: 3, height: 5, marginBottom: 14, marginTop: 10, width: 38 },
-  sheetTitle: { ...t, fontSize: 17, fontWeight: '700', letterSpacing: -0.3, marginBottom: 14, textAlign: 'center' },
-  option: { alignItems: 'center', backgroundColor: '#F4F4F6', borderColor: 'transparent', borderRadius: 18, borderWidth: 1.5, flexDirection: 'row', gap: 12, minHeight: 56, paddingHorizontal: 12, paddingVertical: 10 },
+  grabber: { alignSelf: 'center', backgroundColor: '#E4E4E4', borderRadius: 3, height: 5, marginBottom: 10, marginTop: 10, width: 38 },
+  sheetHead: { alignItems: 'center', flexDirection: 'row', height: 40, marginBottom: 10 },
+  sheetHeadSide: { flex: 1 },
+  sheetTitle: { ...t, fontSize: 17, fontWeight: '700', letterSpacing: -0.3, textAlign: 'center' },
+  sheetAction: { ...t, fontSize: 14, fontWeight: '600' },
+  sheetFooter: { flexDirection: 'row', gap: 8, paddingTop: 14 },
+  option: { alignItems: 'center', backgroundColor: '#F4F4F6', borderColor: 'transparent', borderRadius: 18, borderWidth: 1.5, flexDirection: 'row', gap: 12, minHeight: 56, paddingHorizontal: 14, paddingVertical: 10 },
   optionOn: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
   optionIcon: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
   optionText: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
   optionHint: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
+
+  rangeSummary: { alignItems: 'center', flexDirection: 'row', gap: 10, marginBottom: 14 },
+  rangeBox: { backgroundColor: '#F4F4F6', borderColor: 'transparent', borderRadius: 16, borderWidth: 1.5, flex: 1, paddingHorizontal: 14, paddingVertical: 10 },
+  rangeBoxActive: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
+  rangeLabel: { ...t, color: MUTED, fontSize: 11.5, fontWeight: '600' },
+  rangeValue: { ...t, fontSize: 15, fontWeight: '600', marginTop: 2 },
+  calHead: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
+  calNav: { alignItems: 'center', backgroundColor: '#F5F5F3', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
+  calMonth: { ...t, fontSize: 15, fontWeight: '600' },
+  calGrid: { flexDirection: 'row', flexWrap: 'wrap' },
+  calWeekday: { ...t, color: '#A0A0A0', fontSize: 12, fontWeight: '600', paddingVertical: 8, textAlign: 'center', width: `${100 / 7}%` } as object,
+  calCell: { alignItems: 'center', height: 42, justifyContent: 'center', width: `${100 / 7}%` } as object,
+  calInRange: { backgroundColor: '#F1F1F3' },
+  calRangeStart: { backgroundColor: '#F1F1F3', borderBottomLeftRadius: 21, borderTopLeftRadius: 21 },
+  calRangeEnd: { backgroundColor: '#F1F1F3', borderBottomRightRadius: 21, borderTopRightRadius: 21 },
+  calDay: { alignItems: 'center', borderRadius: 19, height: 38, justifyContent: 'center', width: 38 },
+  calDayOn: { backgroundColor: INK },
+  calDayText: { ...t, fontSize: 14 },
+  calToday: { backgroundColor: INK, borderRadius: 2, bottom: 5, height: 4, position: 'absolute', width: 4 },
+  calNote: { ...t, color: MUTED, fontSize: 12, marginTop: 8, textAlign: 'center' },
+
+  folderEmpty: { alignItems: 'center', paddingBottom: 18, paddingHorizontal: 8 },
+  folderArt: { alignItems: 'center', flexDirection: 'row', height: 70, justifyContent: 'center', marginBottom: 6 },
+  folderTile: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 16, height: 52, justifyContent: 'center', marginHorizontal: -10, width: 52 },
+  folderTileFront: { backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderWidth: 1, height: 60, width: 60, zIndex: 2 },
+  soonPill: { backgroundColor: '#FFF1EA', borderRadius: 999, marginTop: 8, paddingHorizontal: 10, paddingVertical: 4 },
+  soonText: { color: '#E0531B', fontFamily: Fonts.sans, fontSize: 11.5, fontWeight: '700', letterSpacing: 0.2 },
 
   detailHead: { alignItems: 'center', gap: 8, paddingBottom: 14 },
   detailTitle: { ...t, fontSize: 20, fontWeight: '700', letterSpacing: -0.4, textAlign: 'center' },

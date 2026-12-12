@@ -96,6 +96,11 @@ export class RunHistoryDto {
   @IsMongoId()
   workflowId?: string;
 
+  /** Comma-separated workflow ids (up to 50). */
+  @IsOptional()
+  @Matches(/^[a-f0-9]{24}(,[a-f0-9]{24}){0,49}$/)
+  workflowIds?: string;
+
   @IsOptional()
   @IsDateString()
   from?: string;
