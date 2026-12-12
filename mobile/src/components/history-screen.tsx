@@ -1,6 +1,7 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Animated, BackHandler, Easing, Modal, Platform, Pressable, RefreshControl, ScrollView, SectionList,
+  useWindowDimensions,
+  ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, SectionList,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { Image } from 'expo-image';
@@ -21,6 +22,9 @@ type DateFilter = { key: DatePreset; from?: string; to?: string };
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
 const MUTED = '#8A8A8A';
+// Selection accent: a calm blue so picks read as "chosen" rather than heavy black.
+const ACCENT = '#2F6BEA';
+const ACCENT_TINT = '#E6EEFD';
 const NATIVE = Platform.OS !== 'web';
 const PAGE_SIZE = 25;
 const POLL_MS = 5000;
@@ -331,7 +335,7 @@ export function HistoryScreen() {
         <Text style={styles.toastText}>{toast}</Text>
       </View> : null}
 
-      {filterOpen ? <FilterSheet onApply={setFilters} onClose={() => setFilterOpen(false)} value={filters} workflows={workflows} /> : null}
+      {filterOpen ? <FilterSheet apps={apps} onApply={setFilters} onClose={() => setFilterOpen(false)} value={filters} workflows={workflows} /> : null}
       {openRun ? <RunDetailSheet apps={apps} onClose={() => setOpenRun(null)} onReplay={(run) => { setOpenRun(null); void replay([run]); }} run={openRun} /> : null}
     </View>
   );
@@ -396,21 +400,42 @@ function EmptyState({ icon, title, text, action, onAction }: { icon: Icon; title
 }
 
 /** Floating card sheet, same shape as the canvas drawers. */
-function Sheet({ onClose, children, tall = false }: { onClose: () => void; children: (close: () => void) => React.ReactNode; tall?: boolean }) {
+/** Floating card sheet, same shape as the canvas drawers. Drag the top edge down to dismiss. */
+function Sheet({ onClose, children, tall = false, height, onBack }: {
+  onClose: () => void; children: (close: () => void) => React.ReactNode; tall?: boolean; height?: number;
+  /** Return true when the back press was handled inside the sheet (e.g. leaving a sub-page). */
+  onBack?: () => boolean;
+}) {
   const insets = useSafeAreaInsets();
   const anim = useRef(new Animated.Value(0)).current;
+  const drag = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.spring(anim, { toValue: 1, damping: 22, stiffness: 220, mass: 0.9, useNativeDriver: NATIVE }).start();
   }, [anim]);
   const close = useCallback(() => {
     Animated.timing(anim, { toValue: 0, duration: 200, easing: Easing.in(Easing.cubic), useNativeDriver: NATIVE }).start(onClose);
   }, [anim, onClose]);
-  return <Modal animationType="none" onRequestClose={close} statusBarTranslucent transparent visible>
-    <Animated.View style={[styles.scrim, { opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] }) }]}>
+  const backRef = useRef(onBack);
+  backRef.current = onBack;
+  const pan = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: (_, g) => g.dy > 4,
+    onPanResponderMove: (_, g) => drag.setValue(Math.max(0, g.dy)),
+    onPanResponderRelease: (_, g) => {
+      if (g.dy > 110 || g.vy > 0.8) {
+        Animated.timing(drag, { toValue: 800, duration: 200, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start(onClose);
+      } else {
+        Animated.spring(drag, { toValue: 0, damping: 20, stiffness: 300, useNativeDriver: NATIVE }).start();
+      }
+    },
+  }), [drag, onClose]);
+  const dragY = drag.interpolate({ inputRange: [0, 800], outputRange: [0, 800], extrapolateLeft: 'clamp' });
+  return <Modal animationType="none" onRequestClose={() => { if (!backRef.current?.()) close(); }} statusBarTranslucent transparent visible>
+    <Animated.View style={[styles.scrim, { opacity: Animated.multiply(anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] }), drag.interpolate({ inputRange: [0, 400], outputRange: [1, 0.2], extrapolate: 'clamp' })) }]}>
       <Pressable accessibilityLabel="Close" onPress={close} style={{ flex: 1 }} />
     </Animated.View>
-    <Animated.View style={[styles.sheet, tall && styles.sheetTall, { bottom: Math.max(insets.bottom, 8), transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [700, 0] }) }] }]}>
-      <View style={styles.grabber} />
+    <Animated.View style={[styles.sheet, tall && styles.sheetTall, height ? { height } : null, { bottom: Math.max(insets.bottom, 8), transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [700, 0] }) }, { translateY: dragY }] }]}>
+      <View {...pan.panHandlers} accessibilityHint="Drag down to close" style={styles.grabberZone}><View style={styles.grabber} /></View>
       {children(close)}
     </Animated.View>
   </Modal>;
@@ -426,206 +451,262 @@ function SheetHeader({ title, action, onAction, onBack }: { title: string; actio
   </View>;
 }
 
-function OptionRow({ label, hint, icon, tone, selected, onPress }: {
-  label: string; hint?: string; icon?: Icon; tone?: string; selected: boolean; onPress: () => void;
-}) {
-  return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected }} onPress={onPress}
-    style={({ pressed }) => [styles.option, selected && styles.optionOn, pressed && styles.pressed]}>
-    {icon ? <View style={styles.optionIcon}><IconifyIcon color={tone ?? INK} name={icon} size={16} /></View> : null}
-    <View style={{ flex: 1, minWidth: 0 }}>
-      <Text numberOfLines={1} style={styles.optionText}>{label}</Text>
-      {hint ? <Text numberOfLines={1} style={styles.optionHint}>{hint}</Text> : null}
-    </View>
-    <View style={[styles.checkbox, selected && styles.checkboxOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}</View>
-  </Pressable>;
+function Check({ on, round = false }: { on: boolean; round?: boolean }) {
+  if (round) return <View style={[styles.radio, on && styles.radioOn]}>{on ? <View style={styles.radioDot} /> : null}</View>;
+  return <View style={[styles.checkbox, on && styles.checkboxOn]}>{on ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}</View>;
 }
 
-function Pill({ label, active, onPress, dot, onRemove }: { label: string; active: boolean; onPress?: () => void; dot?: string; onRemove?: () => void }) {
-  return <Pressable accessibilityRole={onRemove ? 'button' : 'radio'} accessibilityState={{ selected: active }} onPress={onRemove ?? onPress}
-    style={({ pressed }) => [styles.pill, active && styles.pillOn, pressed && styles.pressed]}>
-    {dot ? <View style={[styles.pillDot, { backgroundColor: active ? '#FFFFFF' : dot }]} /> : null}
-    <Text numberOfLines={1} style={[styles.pillText, active && styles.pillTextOn]}>{label}</Text>
-    {onRemove ? <IconifyIcon color="rgba(255,255,255,0.75)" name="lucide:x" size={13} /> : null}
+/** Plain list row: label (and optional hint) left, control right, hairline between rows. */
+function ListRow({ label, hint, dot, icon, selected, onPress, round = false, last = false }: {
+  label: string; hint?: string; dot?: string; icon?: Icon; selected: boolean; onPress: () => void; round?: boolean; last?: boolean;
+}) {
+  return <Pressable accessibilityRole={round ? 'radio' : 'checkbox'} accessibilityState={round ? { selected } : { checked: selected }} onPress={onPress}
+    style={({ pressed }) => [styles.listRow, !last && styles.listRowBorder, pressed && { opacity: 0.55 }]}>
+    {dot ? <View style={[styles.listDot, { backgroundColor: dot }]} /> : null}
+    {icon ? <View style={styles.listIcon}><IconifyIcon name={icon} size={18} /></View> : null}
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text numberOfLines={1} style={[styles.listText, selected && styles.listTextOn]}>{label}</Text>
+      {hint ? <Text numberOfLines={1} style={styles.listHint}>{hint}</Text> : null}
+    </View>
+    <Check on={selected} round={round} />
   </Pressable>;
 }
 
 function FilterSection({ title, action, onAction, children, last = false }: { title: string; action?: ReactNode; onAction?: () => void; children?: ReactNode; last?: boolean }) {
-  return <View style={[styles.fSection, last && { borderBottomWidth: 0 }]}>
-    <Pressable disabled={!onAction} onPress={onAction} style={styles.fSectionHead}>
+  const body = <>
+    <View style={styles.fSectionHead}>
       <Text style={styles.fSectionTitle}>{title}</Text>
       {action}
-    </Pressable>
+    </View>
     {children}
-  </View>;
+  </>;
+  // Sections that open a page are tappable anywhere, not just on the "View all" link.
+  return onAction
+    ? <Pressable accessibilityRole="button" onPress={onAction} style={({ pressed }) => [styles.fSection, last && { borderBottomWidth: 0 }, pressed && { opacity: 0.6 }]}>{body}</Pressable>
+    : <View style={[styles.fSection, last && { borderBottomWidth: 0 }]}>{body}</View>;
 }
 
-const WEEK = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-const WORKFLOW_STATE: Record<Workflow['status'], { label: string; color: string }> = {
-  active: { label: 'On', color: '#1F8A5B' },
-  paused: { label: 'Paused', color: '#A0A0A0' },
-  error: { label: 'Needs attention', color: '#D93D42' },
-  draft: { label: 'Draft', color: '#A0A0A0' },
-};
+const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const STATUS_OPTIONS: { key?: HistoryStatus; label: string; dot?: string }[] = [
-  { label: 'All' },
+  { label: 'All runs' },
   { key: 'succeeded', label: 'Successful', dot: '#1F8A5B' },
   { key: 'failed', label: 'Failed', dot: '#D93D42' },
-  { key: 'running', label: 'In progress', dot: '#B87700' },
 ];
 
 type FilterPage = 'main' | 'workflows' | 'calendar' | 'folders';
 
 /** One drawer for every filter. Edits stay in a draft until "Show results". */
-function FilterSheet({ value, workflows, onApply, onClose }: { value: Filters; workflows: Workflow[]; onApply: (f: Filters) => void; onClose: () => void }) {
+function FilterSheet({ value, workflows, apps, onApply, onClose }: { value: Filters; workflows: Workflow[]; apps: Record<string, { icon: Icon }>; onApply: (f: Filters) => void; onClose: () => void }) {
   const [draft, setDraft] = useState<Filters>(value);
   const [pageKey, setPageKey] = useState<FilterPage>('main');
   const slide = useRef(new Animated.Value(1)).current;
   const dir = useRef(1);
+  // Sub-page stays mounted (hidden) until the slide back finishes, so unmounting never competes with the animation.
+  const [sub, setSub] = useState<FilterPage | null>(null);
   const go = (next: FilterPage) => {
     dir.current = next === 'main' ? -1 : 1;
+    slide.stopAnimation();
     slide.setValue(0);
+    if (next !== 'main') setSub(next);
     setPageKey(next);
-    Animated.timing(slide, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start();
+    Animated.timing(slide, { toValue: 1, duration: next === 'main' ? 160 : 200, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE })
+      .start(({ finished }) => { if (finished && next === 'main') setTimeout(() => setSub((cur) => (cur && pageRef.current === 'main' ? null : cur)), 60); });
   };
-  const pageStyle = { flex: 1, opacity: slide, transform: [{ translateX: slide.interpolate({ inputRange: [0, 1], outputRange: [24 * dir.current, 0] }) }] };
+  const pageRef = useRef(pageKey);
+  pageRef.current = pageKey;
+  const pageStyle = { flex: 1, opacity: slide.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] }), transform: [{ translateX: slide.interpolate({ inputRange: [0, 1], outputRange: [18 * dir.current, 0] }) }] };
   const count = filterCount(draft);
-  const names = draft.workflowIds.map((id) => workflows.find((w) => w.id === id)?.name).filter(Boolean) as string[];
+  const picked = draft.workflowIds.map((id) => workflows.find((w) => w.id === id)).filter(Boolean) as Workflow[];
+  const hasDate = draft.date.key !== 'any';
 
-  return <Sheet onClose={onClose} tall>{(close) => <Animated.View style={pageStyle}>
-    {pageKey === 'main' ? <>
+  // The main page stays mounted while a sub-page is open, so coming back is instant (no rebuild).
+  const onMain = pageKey === 'main';
+  // Compact fixed height: fits the calendar exactly and never jumps between pages.
+  const { height: screenH } = useWindowDimensions();
+  const sheetHeight = Math.min(590, Math.round(screenH * 0.8));
+  return <Sheet height={sheetHeight} onBack={() => { if (onMain) return false; go('main'); return true; }} onClose={onClose}>{(close) => <>
+    <Animated.View style={[onMain ? pageStyle : null, { flex: 1 }, !onMain && styles.hidden]}>
       <SheetHeader action={count ? 'Reset' : undefined} onAction={() => setDraft(NO_FILTERS)} title="Filters" />
       <ScrollView contentContainerStyle={{ paddingBottom: 8 }} showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
-        <FilterSection title="Status">
-          <View style={styles.pillWrap}>
-            {STATUS_OPTIONS.map((o) => <Pill active={draft.status === o.key} dot={o.dot} key={o.label} label={o.label} onPress={() => setDraft({ ...draft, status: o.key })} />)}
-          </View>
-        </FilterSection>
         <FilterSection title="Date">
-          <View style={styles.pillWrap}>
-            {DATE_PRESETS.map((p) => <Pill active={draft.date.key === p.key} key={p.key} label={p.label} onPress={() => setDraft({ ...draft, date: { key: p.key } })} />)}
-            <Pill active={draft.date.key === 'custom'} label={draft.date.key === 'custom' ? dateLabel(draft.date) : 'Custom range'} onPress={() => go('calendar')} />
-          </View>
+          <Pressable accessibilityHint="Opens a calendar to pick a date range" accessibilityRole="button" onPress={() => go('calendar')}
+            style={({ pressed }) => [styles.dateField, hasDate && styles.dateFieldOn, pressed && styles.pressed]}>
+            <Text numberOfLines={1} style={[styles.dateFieldText, !hasDate && { color: '#9A9A9A' }]}>{hasDate ? dateLabel(draft.date) : 'Any time'}</Text>
+            {hasDate ? <Pressable accessibilityLabel="Clear date" hitSlop={10} onPress={() => setDraft({ ...draft, date: { key: 'any' } })} style={styles.searchClear}>
+              <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
+            </Pressable> : null}
+            <IconifyIcon color={hasDate ? ACCENT : '#7A7A7A'} name="lucide:calendar" size={18} />
+          </Pressable>
         </FilterSection>
-        <FilterSection action={<View style={styles.fLink}><Text style={styles.fLinkText}>{names.length ? 'Edit' : 'Choose'}</Text><IconifyIcon color={INK} name="lucide:chevron-right" size={16} /></View>}
+
+        <FilterSection title="Status">
+          {STATUS_OPTIONS.map((o, i) => <ListRow dot={o.dot} key={o.label} label={o.label} last={i === STATUS_OPTIONS.length - 1}
+            onPress={() => setDraft({ ...draft, status: o.key })} round selected={draft.status === o.key} />)}
+        </FilterSection>
+
+        <FilterSection action={<View style={styles.fLink}><Text style={styles.fLinkText}>View all</Text><IconifyIcon color={INK} name="lucide:chevron-right" size={16} /></View>}
           onAction={() => go('workflows')} title="Workflows">
-          {names.length ? <View style={styles.pillWrap}>
-            {draft.workflowIds.map((id) => {
-              const name = workflows.find((w) => w.id === id)?.name;
-              return name ? <Pill active key={id} label={name} onRemove={() => setDraft({ ...draft, workflowIds: draft.workflowIds.filter((x) => x !== id) })} /> : null;
-            })}
-          </View> : <Text style={styles.fHint}>All workflows</Text>}
+          {picked.length ? <ScrollView contentContainerStyle={styles.tagRow} horizontal showsHorizontalScrollIndicator={false} style={styles.tagScroll}>
+            {picked.map((w) => <Pressable accessibilityLabel={`Remove ${w.name}`} key={w.id} onPress={() => setDraft({ ...draft, workflowIds: draft.workflowIds.filter((x) => x !== w.id) })}
+              style={({ pressed }) => [styles.tag, pressed && styles.pressed]}>
+              <IconifyIcon name={(w.trigger && apps[w.trigger.app]?.icon) || 'lucide:workflow'} size={14} />
+              <Text numberOfLines={1} style={styles.tagText}>{w.name}</Text>
+              <IconifyIcon color="#8A8A8A" name="lucide:x" size={13} />
+            </Pressable>)}
+          </ScrollView> : <Text style={styles.fHint}>All workflows</Text>}
         </FilterSection>
+
         <FilterSection action={<View style={styles.fLink}><View style={styles.soonPill}><Text style={styles.soonText}>Soon</Text></View><IconifyIcon color={MUTED} name="lucide:chevron-right" size={16} /></View>}
           last onAction={() => go('folders')} title="Folders">
           <Text style={styles.fHint}>All folders</Text>
         </FilterSection>
       </ScrollView>
       <SheetFooter onPrimary={() => { onApply(draft); close(); }} primary={count ? `Show results · ${count} ${count === 1 ? 'filter' : 'filters'}` : 'Show results'} />
-    </> : null}
+    </Animated.View>
 
-    {pageKey === 'calendar' ? <CalendarRange onBack={() => go('main')} onDone={(date) => { setDraft({ ...draft, date }); go('main'); }} value={draft.date} /> : null}
-
-    {pageKey === 'workflows' ? <WorkflowPicker onBack={() => go('main')} onDone={(ids) => { setDraft({ ...draft, workflowIds: ids }); go('main'); }} value={draft.workflowIds} workflows={workflows} /> : null}
-
-    {pageKey === 'folders' ? <FoldersPage onBack={() => go('main')} /> : null}
-  </Animated.View>}</Sheet>;
+    {sub ? <Animated.View style={[onMain ? null : pageStyle, { flex: 1 }, onMain && styles.hidden]}>
+    {sub === 'calendar' ? <CalendarRange onBack={() => go('main')} onDone={(date) => { setDraft({ ...draft, date }); go('main'); }} value={draft.date} /> : null}
+    {sub === 'workflows' ? <WorkflowPicker apps={apps} onBack={() => go('main')} onDone={(ids) => { setDraft({ ...draft, workflowIds: ids }); go('main'); }} value={draft.workflowIds} workflows={workflows} /> : null}
+    {sub === 'folders' ? <FoldersPage onBack={() => go('main')} /> : null}
+    </Animated.View> : null}
+  </>}</Sheet>;
 }
 
-function SheetFooter({ primary, onPrimary, secondary, onSecondary, disabled }: {
-  primary: string; onPrimary: () => void; secondary?: string; onSecondary?: () => void; disabled?: boolean;
-}) {
+function SheetFooter({ primary, onPrimary, disabled }: { primary: string; onPrimary: () => void; disabled?: boolean }) {
   return <View style={styles.sheetFooter}>
-    {secondary ? <Pressable accessibilityRole="button" onPress={onSecondary} style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
-      <Text style={styles.secondaryText}>{secondary}</Text>
-    </Pressable> : null}
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPrimary} style={({ pressed }) => [styles.primaryBtn, disabled && { opacity: 0.4 }, pressed && styles.pressed]}>
       <Text style={styles.primaryText}>{primary}</Text>
     </Pressable>
   </View>;
 }
 
+const sameDay = (a: Date, b: Date) => a.getTime() === b.getTime();
+
+/** Light range calendar: month pill with arrows, round endpoints and a tinted band between them. */
 function CalendarRange({ value, onDone, onBack }: { value: DateFilter; onDone: (value: DateFilter) => void; onBack: () => void }) {
-  const [from, setFrom] = useState<Date | null>(value.key === 'custom' && value.from ? startOfDay(new Date(value.from)) : null);
-  const [to, setTo] = useState<Date | null>(value.key === 'custom' && value.to ? startOfDay(new Date(value.to)) : null);
+  const initial = dateBounds(value);
   const today = startOfDay(new Date());
-  const [month, setMonth] = useState(() => { const d = from ?? today; return new Date(d.getFullYear(), d.getMonth(), 1); });
+  const [from, setFrom] = useState<Date | null>(initial.from ? startOfDay(initial.from) : null);
+  const [to, setTo] = useState<Date | null>(initial.to ? startOfDay(initial.to) : initial.from ? today : null);
+  const [preset, setPreset] = useState<DatePreset>(value.key);
+  const [month, setMonth] = useState(() => { const d = to ?? today; return new Date(d.getFullYear(), d.getMonth(), 1); });
+
   const pick = (day: Date) => {
+    setPreset('custom');
     if (!from || to) { setFrom(day); setTo(null); return; }
     if (day < from) { setTo(from); setFrom(day); } else setTo(day);
+  };
+  const applyPreset = (key: Exclude<DatePreset, 'custom' | 'any'>) => {
+    const { from: f, to: t } = dateBounds({ key });
+    setPreset(key);
+    setFrom(f ? startOfDay(f) : null);
+    setTo(t ? startOfDay(t) : today);
+    setMonth(new Date(today.getFullYear(), today.getMonth(), 1));
   };
   const cells = useMemo(() => {
     const lead = (month.getDay() + 6) % 7;
     const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
-    return [...Array.from({ length: lead }, () => null), ...Array.from({ length: days }, (_, i) => new Date(month.getFullYear(), month.getMonth(), i + 1))];
+    const out: { date: Date; inMonth: boolean }[] = [];
+    for (let i = lead; i > 0; i -= 1) out.push({ date: new Date(month.getFullYear(), month.getMonth(), 1 - i), inMonth: false });
+    for (let d = 1; d <= days; d += 1) out.push({ date: new Date(month.getFullYear(), month.getMonth(), d), inMonth: true });
+    while (out.length % 7) out.push({ date: new Date(month.getFullYear(), month.getMonth() + 1, out.length - lead - days + 1), inMonth: false });
+    return out;
   }, [month]);
   const atCurrentMonth = month.getFullYear() === today.getFullYear() && month.getMonth() === today.getMonth();
+  const end = to ?? from;
+  const done = () => {
+    if (!from) return;
+    if (preset !== 'custom' && preset !== 'any') onDone({ key: preset });
+    else onDone({ key: 'custom', from: from.toISOString(), to: (to ?? from).toISOString() });
+  };
 
   return <>
-    <SheetHeader action={from ? 'Clear' : undefined} onAction={() => { setFrom(null); setTo(null); }} onBack={onBack} title="Custom range" />
-    <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
-      <View style={styles.rangeSummary}>
-        <View style={[styles.rangeBox, !from && styles.rangeBoxActive]}>
-          <Text style={styles.rangeLabel}>From</Text>
-          <Text style={styles.rangeValue}>{from ? shortDate(from) : 'Select'}</Text>
-        </View>
-        <IconifyIcon color={MUTED} name="lucide:arrow-right" size={16} />
-        <View style={[styles.rangeBox, !!from && !to && styles.rangeBoxActive]}>
-          <Text style={styles.rangeLabel}>To</Text>
-          <Text style={styles.rangeValue}>{to ? shortDate(to) : from ? 'Select' : '—'}</Text>
-        </View>
-      </View>
-      <View style={styles.calHead}>
-        <Pressable accessibilityLabel="Previous month" hitSlop={8} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} style={styles.calNav}>
-          <IconifyIcon color={INK} name="lucide:chevron-left" size={18} />
-        </Pressable>
-        <Text style={styles.calMonth}>{month.toLocaleDateString([], { month: 'long', year: 'numeric' })}</Text>
-        <Pressable accessibilityLabel="Next month" disabled={atCurrentMonth} hitSlop={8} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
-          style={[styles.calNav, atCurrentMonth && { opacity: 0.3 }]}>
-          <IconifyIcon color={INK} name="lucide:chevron-right" size={18} />
-        </Pressable>
-      </View>
-      <View style={styles.calGrid}>
-        {WEEK.map((d, i) => <Text key={`${d}${i}`} style={styles.calWeekday}>{d}</Text>)}
-        {cells.map((day, i) => {
-          if (!day) return <View key={`e${i}`} style={styles.calCell} />;
-          const future = day > today;
-          const isFrom = !!from && day.getTime() === from.getTime();
-          const isTo = !!to && day.getTime() === to.getTime();
-          const inRange = !!from && !!to && day > from && day < to;
-          const isToday = day.getTime() === today.getTime();
-          return <View key={day.toISOString()} style={[styles.calCell, inRange && styles.calInRange, isFrom && to && styles.calRangeStart, isTo && styles.calRangeEnd]}>
-            <Pressable accessibilityLabel={day.toDateString()} accessibilityState={{ selected: isFrom || isTo, disabled: future }} disabled={future} onPress={() => pick(day)}
-              style={[styles.calDay, (isFrom || isTo) && styles.calDayOn]}>
-              <Text style={[styles.calDayText, future && { color: '#CFCFCF' }, (isFrom || isTo) && { color: '#FFFFFF', fontWeight: '600' }]}>{day.getDate()}</Text>
-              {isToday && !(isFrom || isTo) ? <View style={styles.calToday} /> : null}
-            </Pressable>
-          </View>;
-        })}
-      </View>
-      <Text style={styles.calNote}>Run history is kept for 30 days.</Text>
+    <View style={styles.calHeader}>
+      <Pressable accessibilityLabel="Back to filters" hitSlop={6} onPress={onBack} style={({ pressed }) => [styles.calRound, pressed && styles.pressed]}>
+        <IconifyIcon color={INK} name="lucide:chevron-left" size={18} />
+      </Pressable>
+      <Text style={styles.calTitle}>Date range</Text>
+      {from ? <Pressable accessibilityLabel="Clear dates" hitSlop={6} onPress={() => { setFrom(null); setTo(null); setPreset('any'); }} style={({ pressed }) => [styles.calRound, pressed && styles.pressed]}>
+        <IconifyIcon color={INK} name="lucide:x" size={16} />
+      </Pressable> : <View style={{ width: 36 }} />}
+    </View>
+
+    <ScrollView contentContainerStyle={styles.presetRow} horizontal showsHorizontalScrollIndicator={false} style={styles.presetScroll}>
+      {DATE_PRESETS.filter((p) => p.key !== 'any').map((p) => <Pressable accessibilityRole="button" accessibilityState={{ selected: preset === p.key }} key={p.key}
+        onPress={() => applyPreset(p.key as Exclude<DatePreset, 'custom' | 'any'>)} style={({ pressed }) => [styles.preset, preset === p.key && styles.presetOn, pressed && styles.pressed]}>
+        <Text style={[styles.presetText, preset === p.key && styles.presetTextOn]}>{p.label}</Text>
+      </Pressable>)}
     </ScrollView>
-    <SheetFooter disabled={!from} onPrimary={() => { if (from) onDone({ key: 'custom', from: from.toISOString(), to: (to ?? from).toISOString() }); }} primary="Use these dates" />
+
+    <View style={styles.calMonthBar}>
+      <Pressable accessibilityLabel="Previous month" hitSlop={10} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} style={styles.calNav}>
+        <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
+      </Pressable>
+      <Text style={styles.calMonth}>{month.toLocaleDateString([], { month: 'long', year: 'numeric' })}</Text>
+      <Pressable accessibilityLabel="Next month" disabled={atCurrentMonth} hitSlop={10} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
+        style={[styles.calNav, atCurrentMonth && { opacity: 0.25 }]}>
+        <IconifyIcon color={INK} name="lucide:arrow-right" size={18} />
+      </Pressable>
+    </View>
+
+    <View style={styles.calGrid}>
+      {WEEK.map((d) => <Text key={d} style={styles.calWeekday}>{d}</Text>)}
+      {cells.map(({ date: day, inMonth }) => {
+        if (!inMonth) return <View key={day.toISOString()} style={styles.calCell} />;
+        const future = day > today;
+        const isStart = !!from && sameDay(day, from);
+        const isEnd = !!end && sameDay(day, end);
+        const picked = isStart || isEnd;
+        const ranged = !!from && !!to && !sameDay(from, to);
+        const between = ranged && day > from! && day < to!;
+        const isToday = sameDay(day, today);
+        return <View key={day.toISOString()} style={styles.calCell}>
+          {between ? <View style={styles.calBand} /> : null}
+          {ranged && isStart ? <View style={[styles.calBand, styles.calBandStart]} /> : null}
+          {ranged && isEnd ? <View style={[styles.calBand, styles.calBandEnd]} /> : null}
+          <Pressable accessibilityLabel={day.toDateString()} accessibilityState={{ selected: picked, disabled: future }} disabled={future} onPress={() => pick(day)}
+            style={({ pressed }) => [styles.calDay, isToday && !picked && styles.calDayToday, picked && styles.calDayOn, pressed && !picked && { backgroundColor: '#F1F1F3' }]}>
+            <Text style={[styles.calDayText, future && { color: '#D0D0D4' }, between && { color: '#1E4FC2' }, picked && styles.calDayTextOn]}>{day.getDate()}</Text>
+          </Pressable>
+        </View>;
+      })}
+    </View>
+    <Text style={styles.calNote}>{from ? (to && !sameDay(from, to) ? `${shortDate(from)} – ${shortDate(to)}` : `${shortDate(from)} · tap an end day`) : 'Tap a start day, then an end day'}</Text>
+    <View style={{ flex: 1 }} />
+    <SheetFooter disabled={!from} onPrimary={done} primary="Apply dates" />
   </>;
 }
 
-function WorkflowPicker({ workflows, value, onDone, onBack }: { workflows: Workflow[]; value: string[]; onDone: (ids: string[]) => void; onBack: () => void }) {
+const WORKFLOW_STATE: Record<Workflow['status'], string> = { active: 'On', error: 'Needs attention', paused: 'Paused', draft: 'Draft' };
+
+function WorkflowPicker({ workflows, apps, value, onDone, onBack }: {
+  workflows: Workflow[]; apps: Record<string, { icon: Icon }>; value: string[]; onDone: (ids: string[]) => void; onBack: () => void;
+}) {
   const [picked, setPicked] = useState<Set<string>>(new Set(value));
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
   const shown = needle ? workflows.filter((w) => w.name.toLowerCase().includes(needle)) : workflows;
+  const allShown = shown.length > 0 && shown.every((w) => picked.has(w.id));
   const toggle = (id: string) => setPicked((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  const toggleAll = () => setPicked((prev) => {
+    const next = new Set(prev);
+    shown.forEach((w) => (allShown ? next.delete(w.id) : next.add(w.id)));
+    return next;
+  });
 
   return <>
     <SheetHeader action={picked.size ? 'Clear' : undefined} onAction={() => setPicked(new Set())} onBack={onBack} title="Workflows" />
     <View style={styles.sheetSearch}>
       <IconifyIcon color="#9A9A9A" name="lucide:search" size={16} />
-      <TextInput autoCorrect={false} onChangeText={setQuery} placeholder="Search workflows" placeholderTextColor="#9A9A9A" selectionColor={INK} style={styles.searchInput} value={query} />
+      <TextInput autoCorrect={false} onChangeText={setQuery} placeholder="Search workflows" placeholderTextColor="#9A9A9A" selectionColor={ACCENT} style={styles.searchInput} value={query} />
     </View>
-    <ScrollView contentContainerStyle={{ gap: 6, paddingBottom: 4 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
-      {shown.map((w) => {
-        const state = WORKFLOW_STATE[w.status];
-        return <OptionRow hint={state.label} icon="lucide:workflow" key={w.id} label={w.name} onPress={() => toggle(w.id)} selected={picked.has(w.id)} tone={state.color} />;
-      })}
+    {shown.length ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: allShown }} onPress={toggleAll} style={styles.selectAllRow}>
+      <Text style={styles.selectAllText}>{picked.size ? `${picked.size} selected` : `${shown.length} ${shown.length === 1 ? 'workflow' : 'workflows'}`}</Text>
+      <Text style={styles.selectAllLink}>{allShown ? 'Deselect all' : 'Select all'}</Text>
+    </Pressable> : null}
+    <ScrollView contentContainerStyle={{ paddingBottom: 4 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
+      {shown.map((w, i) => <ListRow hint={WORKFLOW_STATE[w.status]} icon={(w.trigger && apps[w.trigger.app]?.icon) || 'lucide:workflow'} key={w.id}
+        label={w.name} last={i === shown.length - 1} onPress={() => toggle(w.id)} selected={picked.has(w.id)} />)}
       {!shown.length ? <Text style={[styles.stateText, { marginTop: 24 }]}>{workflows.length ? `No workflows match “${query.trim()}”.` : 'You have no workflows yet.'}</Text> : null}
     </ScrollView>
     <SheetFooter onPrimary={() => onDone([...picked])} primary={picked.size ? `Select ${picked.size} ${picked.size === 1 ? 'workflow' : 'workflows'}` : 'All workflows'} />
@@ -754,6 +835,7 @@ const styles = StyleSheet.create({
   screen: { backgroundColor: '#FFFFFF', flex: 1 },
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   pressed: { opacity: 0.6 },
+  hidden: { display: 'none' },
 
   // Header mirrors the Activity page: large title left, profile right.
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
@@ -788,15 +870,18 @@ const styles = StyleSheet.create({
   rowSelected: { backgroundColor: '#FAFAFA', borderColor: '#D6D6D6' },
   rowIcon: { height: 44, width: 44 },
   rowIconInner: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 22, height: 44, justifyContent: 'center', left: 0, position: 'absolute', top: 0, width: 44 },
-  rowCheck: { backgroundColor: INK },
+  rowCheck: { backgroundColor: ACCENT },
   rowStatus: { alignItems: 'center', borderColor: '#FFFFFF', borderRadius: 9, borderWidth: 2, bottom: -2, height: 18, justifyContent: 'center', position: 'absolute', right: -2, width: 18 },
   rowStatusPulse: { backgroundColor: '#FFFFFF', borderRadius: 2, height: 4, width: 4 },
   rowTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
   rowMeta: { ...t, color: MUTED, fontSize: 12.5, marginTop: 3 },
   rowError: { ...t, color: '#D93D42', fontSize: 12.5, marginTop: 3 },
   rowTime: { ...t, color: MUTED, fontSize: 12.5 },
-  checkbox: { alignItems: 'center', borderColor: '#C8C8C8', borderRadius: 7, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
-  checkboxOn: { backgroundColor: INK, borderColor: INK },
+  checkbox: { alignItems: 'center', borderColor: '#CFCFD4', borderRadius: 7, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
+  checkboxOn: { backgroundColor: ACCENT, borderColor: ACCENT },
+  radio: { alignItems: 'center', borderColor: '#CFCFD4', borderRadius: 11, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
+  radioOn: { borderColor: ACCENT, borderWidth: 1.5 },
+  radioDot: { backgroundColor: ACCENT, borderRadius: 6, height: 12, width: 12 },
   badge: { alignItems: 'center', borderRadius: 999, flexDirection: 'row', gap: 4, height: 24, paddingHorizontal: 9 },
   badgeText: { fontFamily: Fonts.sans, fontSize: 12, fontWeight: '600' },
 
@@ -825,7 +910,8 @@ const styles = StyleSheet.create({
     boxShadow: '0 12px 40px rgba(16,17,20,0.16)',
   } as object,
   sheetTall: { height: '82%' },
-  grabber: { alignSelf: 'center', backgroundColor: '#E4E4E4', borderRadius: 3, height: 5, marginBottom: 10, marginTop: 10, width: 38 },
+  grabberZone: { alignItems: 'center', height: 26, justifyContent: 'center', marginHorizontal: -20, marginBottom: 4 },
+  grabber: { backgroundColor: '#E4E4E4', borderRadius: 3, height: 5, width: 38 },
   sheetHead: { alignItems: 'center', flexDirection: 'row', gap: 6, height: 44, marginBottom: 6 },
   sheetBack: { alignItems: 'center', height: 34, justifyContent: 'center', marginLeft: -8, width: 34 },
   sheetTitle: { ...t, flex: 1, fontSize: 22, fontWeight: '700', letterSpacing: -0.6 },
@@ -834,43 +920,55 @@ const styles = StyleSheet.create({
   sheetSearch: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 14, flexDirection: 'row', gap: 10, height: 44, marginBottom: 10, paddingHorizontal: 14 },
 
   // Filter drawer: hairline-separated sections, tappable pills, "Choose >" links.
-  fSection: { borderBottomColor: '#EEEEEE', borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 16 },
+  fSection: { borderBottomColor: '#EEEEEE', borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 14 },
   fSectionHead: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12, minHeight: 22 },
   fSectionTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
   fLink: { alignItems: 'center', flexDirection: 'row', gap: 4 },
   fLinkText: { ...t, fontSize: 13.5, fontWeight: '600' },
   fHint: { ...t, color: MUTED, fontSize: 13.5, marginTop: -4 },
-  pillWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  pill: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 999, flexDirection: 'row', gap: 7, height: 38, maxWidth: '100%', paddingHorizontal: 15 },
-  pillOn: { backgroundColor: INK },
-  pillDot: { borderRadius: 4, height: 7, width: 7 },
-  pillText: { ...t, flexShrink: 1, fontSize: 13.5, fontWeight: '500' },
-  pillTextOn: { color: '#FFFFFF', fontWeight: '600' },
-  option: { alignItems: 'center', backgroundColor: '#F4F4F6', borderColor: 'transparent', borderRadius: 18, borderWidth: 1.5, flexDirection: 'row', gap: 12, minHeight: 56, paddingHorizontal: 14, paddingVertical: 10 },
-  optionOn: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
-  optionIcon: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
-  optionText: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
-  optionHint: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
+  listRow: { alignItems: 'center', flexDirection: 'row', gap: 12, minHeight: 48, paddingVertical: 8 },
+  listRowBorder: { borderBottomColor: '#F0F0F0', borderBottomWidth: StyleSheet.hairlineWidth },
+  listDot: { borderRadius: 4, height: 8, width: 8 },
+  listText: { ...t, fontSize: 15, letterSpacing: -0.1 },
+  listTextOn: { fontWeight: '600' },
+  listHint: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
+  listIcon: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 12, height: 40, justifyContent: 'center', width: 40 },
+  selectAllRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 4, paddingHorizontal: 2 },
+  selectAllText: { ...t, color: MUTED, fontSize: 12.5, fontWeight: '500' },
+  selectAllLink: { color: ACCENT, fontFamily: Fonts.sans, fontSize: 13, fontWeight: '600' },
+  tagScroll: { marginHorizontal: -20 },
+  tagRow: { gap: 8, paddingHorizontal: 20 },
+  tag: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#E6E6E8', borderRadius: 999, borderWidth: 1, flexDirection: 'row', gap: 7, height: 36, maxWidth: 230, paddingLeft: 11, paddingRight: 10 },
+  tagText: { ...t, flexShrink: 1, fontSize: 13.5, fontWeight: '500' },
+  dateField: { alignItems: 'center', backgroundColor: '#F4F4F6', borderColor: 'transparent', borderRadius: 14, borderWidth: 1.5, flexDirection: 'row', gap: 10, height: 50, paddingHorizontal: 14 },
+  dateFieldOn: { backgroundColor: '#FFFFFF', borderColor: ACCENT },
+  dateFieldText: { ...t, flex: 1, fontSize: 15, fontWeight: '500' },
 
-  rangeSummary: { alignItems: 'center', flexDirection: 'row', gap: 10, marginBottom: 14 },
-  rangeBox: { backgroundColor: '#F4F4F6', borderColor: 'transparent', borderRadius: 16, borderWidth: 1.5, flex: 1, paddingHorizontal: 14, paddingVertical: 10 },
-  rangeBoxActive: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
-  rangeLabel: { ...t, color: MUTED, fontSize: 11.5, fontWeight: '600' },
-  rangeValue: { ...t, fontSize: 15, fontWeight: '600', marginTop: 2 },
-  calHead: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
-  calNav: { alignItems: 'center', backgroundColor: '#F5F5F3', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
-  calMonth: { ...t, fontSize: 15, fontWeight: '600' },
+  calHeader: { alignItems: 'center', flexDirection: 'row', height: 40, justifyContent: 'space-between', marginBottom: 10 },
+  calRound: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 18, height: 36, justifyContent: 'center', width: 36 },
+  calTitle: { ...t, fontSize: 16, fontWeight: '600', letterSpacing: -0.2 },
+  presetScroll: { flexGrow: 0, marginBottom: 12, marginHorizontal: -20 },
+  presetRow: { gap: 6, paddingHorizontal: 20 },
+  preset: { backgroundColor: '#FFFFFF', borderColor: '#E8E8EB', borderRadius: 999, borderWidth: 1, height: 32, justifyContent: 'center', paddingHorizontal: 13 },
+  presetOn: { backgroundColor: ACCENT_TINT, borderColor: ACCENT_TINT },
+  presetText: { ...t, color: '#3A3A3C', fontSize: 12.5, fontWeight: '500' },
+  presetTextOn: { color: '#1E4FC2', fontWeight: '600' },
+  // Month pill and grid follow the reference: compact bar, quiet weekday row, rounded-square days.
+  calMonthBar: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 999, flexDirection: 'row', height: 48, justifyContent: 'space-between', marginBottom: 6, paddingHorizontal: 6 },
+  calNav: { alignItems: 'center', borderRadius: 18, height: 36, justifyContent: 'center', width: 36 },
+  calMonth: { ...t, fontSize: 15.5, fontWeight: '600', letterSpacing: -0.2 },
   calGrid: { flexDirection: 'row', flexWrap: 'wrap' },
-  calWeekday: { ...t, color: '#A0A0A0', fontSize: 12, fontWeight: '600', paddingVertical: 8, textAlign: 'center', width: `${100 / 7}%` } as object,
-  calCell: { alignItems: 'center', height: 42, justifyContent: 'center', width: `${100 / 7}%` } as object,
-  calInRange: { backgroundColor: '#F1F1F3' },
-  calRangeStart: { backgroundColor: '#F1F1F3', borderBottomLeftRadius: 21, borderTopLeftRadius: 21 },
-  calRangeEnd: { backgroundColor: '#F1F1F3', borderBottomRightRadius: 21, borderTopRightRadius: 21 },
-  calDay: { alignItems: 'center', borderRadius: 19, height: 38, justifyContent: 'center', width: 38 },
-  calDayOn: { backgroundColor: INK },
-  calDayText: { ...t, fontSize: 14 },
-  calToday: { backgroundColor: INK, borderRadius: 2, bottom: 5, height: 4, position: 'absolute', width: 4 },
-  calNote: { ...t, color: MUTED, fontSize: 12, marginTop: 8, textAlign: 'center' },
+  calWeekday: { ...t, color: '#8E8E93', fontSize: 12.5, paddingBottom: 6, paddingTop: 10, textAlign: 'center', width: `${100 / 7}%` } as object,
+  calCell: { alignItems: 'center', height: 44, justifyContent: 'center', width: `${100 / 7}%` } as object,
+  calBand: { backgroundColor: ACCENT_TINT, height: 40, left: 0, position: 'absolute', right: 0 },
+  calBandStart: { left: '50%' },
+  calBandEnd: { right: '50%' },
+  calDay: { alignItems: 'center', borderColor: 'transparent', borderCurve: 'continuous', borderRadius: 12, borderWidth: 1, height: 40, justifyContent: 'center', width: 40 } as object,
+  calDayToday: { borderColor: '#D4D4D8' },
+  calDayOn: { backgroundColor: ACCENT, borderColor: ACCENT },
+  calDayText: { ...t, fontSize: 15, fontWeight: '400' },
+  calDayTextOn: { color: '#FFFFFF', fontWeight: '600' },
+  calNote: { ...t, color: MUTED, fontSize: 12.5, marginTop: 8, textAlign: 'center' },
 
   folderEmpty: { alignItems: 'center', paddingBottom: 18, paddingHorizontal: 8 },
   folderArt: { alignItems: 'center', flexDirection: 'row', height: 70, justifyContent: 'center', marginBottom: 6 },
