@@ -150,7 +150,7 @@ export class WorkflowsService {
     return presentRun(run);
   }
 
-  /** Runs across every workflow the user owns, newest first, with filters, counts and a cursor. */
+  /** Runs across every workflow the user owns, newest first, with filters and a cursor. */
   async history(userId: string, query: RunHistoryDto) {
     const owner = new Types.ObjectId(userId);
     const limit = query.limit ?? 25;
@@ -176,31 +176,12 @@ export class WorkflowsService {
     else if (query.status) filter.status = query.status;
     if (query.before) filter.createdAt = { ...range, $lt: new Date(query.before) };
 
-    const [rows, grouped] = await Promise.all([
-      this.runs.find(filter).sort({ createdAt: -1 }).limit(limit + 1)
-        .select('-definition -triggerData -steps.input -steps.output').lean().exec(),
-      // Counts ignore the status filter and cursor so the filter chips always show totals.
-      this.runs.aggregate<{ _id: string; count: number; tasks: number }>([
-        { $match: base },
-        { $group: {
-          _id: '$status', count: { $sum: 1 },
-          tasks: { $sum: { $size: { $filter: { input: '$steps', as: 'step', cond: { $eq: ['$$step.status', 'succeeded'] } } } } },
-        } },
-      ]).exec(),
-    ]);
-
+    const rows = await this.runs.find(filter).sort({ createdAt: -1 }).limit(limit + 1)
+      .select('-definition -triggerData -steps.input -steps.output').lean().exec();
     const page = rows.slice(0, limit);
-    const count = (status: string) => grouped.find((group) => group._id === status)?.count ?? 0;
     return {
       runs: page.map((run) => ({ ...presentRun(run), workflowName: names.get(run.workflowId.toString()) ?? 'Deleted workflow' })),
       nextCursor: rows.length > limit ? page[page.length - 1].createdAt.toISOString() : null,
-      counts: {
-        total: grouped.reduce((sum, group) => sum + group.count, 0),
-        succeeded: count('succeeded'),
-        failed: count('failed'),
-        running: count('queued') + count('running'),
-      },
-      tasks: grouped.reduce((sum, group) => sum + group.tasks, 0),
     };
   }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Animated, BackHandler, Easing, Modal, Platform, Pressable, RefreshControl, ScrollView, SectionList,
   StyleSheet, Text, TextInput, View,
@@ -117,15 +117,18 @@ function useAppCatalog() {
   return apps;
 }
 
+type Filters = { status?: HistoryStatus; date: DateFilter; workflowIds: string[] };
+const NO_FILTERS: Filters = { date: { key: 'any' }, workflowIds: [] };
+const filterCount = (f: Filters) => (f.status ? 1 : 0) + (f.date.key !== 'any' ? 1 : 0) + (f.workflowIds.length ? 1 : 0);
+
 export function HistoryScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const apps = useAppCatalog();
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const [status, setStatus] = useState<HistoryStatus | undefined>();
-  const [date, setDate] = useState<DateFilter>({ key: 'any' });
-  const [workflowIds, setWorkflowIds] = useState<string[]>([]);
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [search, setSearch] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
   const [debounced, setDebounced] = useState('');
   const [page, setPage] = useState<HistoryPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -133,12 +136,24 @@ export function HistoryScreen() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
-  const [sheet, setSheet] = useState<'status' | 'date' | 'workflows' | 'folders' | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [openRun, setOpenRun] = useState<HistoryRun | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [replaying, setReplaying] = useState(false);
   const [toast, setToast] = useState('');
   const request = useRef(0);
+  const selecting = selected.size > 0;
+
+  // Selection bar slides up while runs are selected and back down when cleared.
+  const barAnim = useRef(new Animated.Value(0)).current;
+  const [barVisible, setBarVisible] = useState(false);
+  const lastCount = useRef(0);
+  if (selected.size) lastCount.current = selected.size;
+  useEffect(() => {
+    if (selecting) setBarVisible(true);
+    Animated.spring(barAnim, { toValue: selecting ? 1 : 0, damping: 20, stiffness: 260, mass: 0.8, useNativeDriver: NATIVE })
+      .start(({ finished }) => { if (finished && !selecting) setBarVisible(false); });
+  }, [selecting, barAnim]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -156,13 +171,13 @@ export function HistoryScreen() {
   }, [search]);
 
   const query = useMemo<HistoryQuery>(() => {
-    const { from, to } = dateBounds(date);
+    const { from, to } = dateBounds(filters.date);
     return {
-      status, search: debounced || undefined, limit: PAGE_SIZE,
-      workflowIds: workflowIds.length ? workflowIds.join(',') : undefined,
+      status: filters.status, search: debounced || undefined, limit: PAGE_SIZE,
+      workflowIds: filters.workflowIds.length ? filters.workflowIds.join(',') : undefined,
       from: from?.toISOString(), to: to?.toISOString(),
     };
-  }, [status, debounced, date, workflowIds]);
+  }, [filters, debounced]);
 
   const load = useCallback(async (mode: 'initial' | 'refresh' | 'silent' = 'initial') => {
     const mine = ++request.current;
@@ -233,14 +248,9 @@ export function HistoryScreen() {
     return groups;
   }, [page]);
 
-  const counts = page?.counts;
-  const finished = counts ? counts.succeeded + counts.failed : 0;
-  const successRate = finished ? Math.round((counts!.succeeded / finished) * 100) : null;
   const selectedRuns = page?.runs.filter((run) => selected.has(run.id)) ?? [];
   const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
-  const anyFilter = !!status || date.key !== 'any' || workflowIds.length > 0;
-  const workflowLabel = workflowIds.length === 1 ? workflows.find((w) => w.id === workflowIds[0])?.name ?? '1 workflow' : `${workflowIds.length} workflows`;
-  const clearFilters = () => { setStatus(undefined); setDate({ key: 'any' }); setWorkflowIds([]); };
+  const active = filterCount(filters);
   const toggleSelect = (run: HistoryRun) => setSelected((prev) => {
     const next = new Set(prev);
     if (next.has(run.id)) next.delete(run.id); else next.add(run.id);
@@ -250,41 +260,30 @@ export function HistoryScreen() {
   const header = <View>
     <View style={styles.header}>
       <Text accessibilityRole="header" style={styles.title}>History</Text>
-      <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')}
-        style={({ pressed }) => [styles.avatarButton, pressed && styles.pressed]}>
-        {user?.avatarUrl && !avatarFailed
-          ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
-          : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
-      </Pressable>
+      <View style={styles.headerActions}>
+        <Pressable accessibilityLabel={active ? `Filters, ${active} applied` : 'Filters'} accessibilityRole="button" onPress={() => setFilterOpen(true)}
+          style={({ pressed }) => [styles.circle, active > 0 && styles.circleOn, pressed && styles.pressed]}>
+          <IconifyIcon color={active ? '#FFFFFF' : INK} name="lucide:list-filter" size={18} />
+        </Pressable>
+        {active ? <View pointerEvents="none" style={styles.filterBadge}><Text style={styles.filterBadgeText}>{active}</Text></View> : null}
+        <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')}
+          style={({ pressed }) => [styles.avatarButton, pressed && styles.pressed]}>
+          {user?.avatarUrl && !avatarFailed
+            ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
+            : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
+        </Pressable>
+      </View>
     </View>
 
-    <View style={styles.search}>
-      <IconifyIcon color={MUTED} name="lucide:search" size={17} />
-      <TextInput accessibilityLabel="Search runs by workflow" autoCorrect={false} onChangeText={setSearch} placeholder="Search by workflow name"
-        placeholderTextColor="#A3A3A3" returnKeyType="search" style={styles.searchInput} value={search} />
-      {search ? <Pressable accessibilityLabel="Clear search" hitSlop={8} onPress={() => setSearch('')}>
-        <IconifyIcon color={MUTED} name="lucide:circle-x" size={16} />
+    {/* Sits where the Activity page shows its date row. */}
+    <View style={[styles.search, searchFocused && styles.searchFocused]}>
+      <IconifyIcon color={searchFocused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
+      <TextInput accessibilityLabel="Search runs by workflow" autoCorrect={false} onBlur={() => setSearchFocused(false)} onChangeText={setSearch}
+        onFocus={() => setSearchFocused(true)} placeholder="Search workflows" placeholderTextColor="#9A9A9A" returnKeyType="search"
+        selectionColor={INK} style={styles.searchInput} value={search} />
+      {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
+        <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
       </Pressable> : null}
-    </View>
-
-    <ScrollView contentContainerStyle={styles.filterBar} horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
-      <FilterChip active={!!status} icon="lucide:circle-check" label={status ? STATUS[status].label : 'Status'} onPress={() => setSheet('status')} />
-      <FilterChip active={date.key !== 'any'} icon="lucide:calendar" label={dateLabel(date)} onPress={() => setSheet('date')} />
-      <FilterChip active={workflowIds.length > 0} icon="lucide:workflow" label={workflowIds.length ? workflowLabel : 'Workflows'} onPress={() => setSheet('workflows')} />
-      <FilterChip active={false} icon="lucide:folder" label="Folders" onPress={() => setSheet('folders')} />
-      {anyFilter ? <Pressable accessibilityRole="button" hitSlop={6} onPress={clearFilters} style={({ pressed }) => [styles.clearChip, pressed && styles.pressed]}>
-        <Text style={styles.clearChipText}>Clear all</Text>
-      </Pressable> : null}
-    </ScrollView>
-
-    <View style={styles.stats}>
-      <StatCell label="Runs" value={counts ? counts.total.toLocaleString() : '–'} />
-      <View style={styles.statsDivider} />
-      <StatCell label="Successful" tone={STATUS.succeeded.color} value={counts ? counts.succeeded.toLocaleString() : '–'} />
-      <View style={styles.statsDivider} />
-      <StatCell label="Failed" tone={STATUS.failed.color} value={counts ? counts.failed.toLocaleString() : '–'} />
-      <View style={styles.statsDivider} />
-      <StatCell label="Success rate" value={successRate === null ? '–' : `${successRate}%`} />
     </View>
   </View>;
 
@@ -293,20 +292,20 @@ export function HistoryScreen() {
       <SectionList
         ListEmptyComponent={loading ? <View style={styles.state}><ActivityIndicator color={INK} /></View>
           : error ? <EmptyState action="Try again" icon="lucide:cloud-off" onAction={() => void load('initial')} text={error} title="Couldn’t load history" />
-          : anyFilter || debounced ? <EmptyState action="Clear filters" icon="lucide:search-x" onAction={() => { clearFilters(); setSearch(''); }} text="No runs match these filters. Try a wider time range or another workflow." title="No matching runs" />
+          : active || debounced ? <EmptyState action="Clear filters" icon="lucide:search-x" onAction={() => { setFilters(NO_FILTERS); setSearch(''); }} text="No runs match. Try a wider date range or another workflow." title="No matching runs" />
           : <EmptyState icon="lucide:history" text="Each time one of your workflows runs, it shows up here with its data and result." title="No runs yet" />}
         ListFooterComponent={loadingMore ? <View style={{ paddingVertical: 20 }}><ActivityIndicator color={INK} /></View> : null}
         ListHeaderComponent={header}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 16), paddingBottom: Math.max(insets.bottom, 16) + (selected.size ? 96 : 24) }]}
+        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 16), paddingBottom: Math.max(insets.bottom, 16) + (selecting ? 96 : 24) }]}
         keyExtractor={(run) => run.id}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         onEndReached={() => void loadMore()}
         onEndReachedThreshold={0.4}
         refreshControl={<RefreshControl onRefresh={() => void load('refresh')} refreshing={refreshing} tintColor={INK} />}
-        renderItem={({ item, index, section }) => <RunRow apps={apps} first={index === 0} last={index === section.data.length - 1} run={item}
-          onLongPress={() => toggleSelect(item)} onPress={() => (selected.size ? toggleSelect(item) : setOpenRun(item))}
-          selected={selected.has(item.id)} selecting={selected.size > 0} />}
+        renderItem={({ item }) => <RunRow apps={apps} run={item}
+          onLongPress={() => toggleSelect(item)} onPress={() => (selecting ? toggleSelect(item) : setOpenRun(item))}
+          selected={selected.has(item.id)} />}
         renderSectionHeader={({ section }) => <View style={styles.sectionHead}>
           <Text style={styles.sectionTitle}>{section.title}</Text>
           <Text style={styles.sectionCount}>{section.data.length}</Text>
@@ -316,52 +315,26 @@ export function HistoryScreen() {
         stickySectionHeadersEnabled={false}
       />
 
-      {selected.size ? <View style={[styles.selectBar, { bottom: Math.max(insets.bottom, 12) }]}>
+      {barVisible ? <Animated.View style={[styles.selectBar, { bottom: Math.max(insets.bottom, 12), opacity: barAnim,
+        transform: [{ translateY: barAnim.interpolate({ inputRange: [0, 1], outputRange: [90, 0] }) }] }]}>
         <Pressable accessibilityLabel="Cancel selection" hitSlop={8} onPress={() => setSelected(new Set())} style={styles.selectCancel}>
           <IconifyIcon color="#FFFFFF" name="lucide:x" size={18} />
         </Pressable>
-        <Text style={styles.selectText}>{selected.size} selected</Text>
-        <Pressable accessibilityRole="button" disabled={replaying} onPress={() => void replay(selectedRuns)} style={({ pressed }) => [styles.selectAction, pressed && styles.pressed]}>
+        <Text style={styles.selectText}>{lastCount.current} selected</Text>
+        <Pressable accessibilityRole="button" disabled={replaying || !selecting} onPress={() => void replay(selectedRuns)} style={({ pressed }) => [styles.selectAction, pressed && styles.pressed]}>
           {replaying ? <ActivityIndicator color={INK} size="small" /> : <IconifyIcon color={INK} name="lucide:rotate-ccw" size={15} />}
           <Text style={styles.selectActionText}>Replay</Text>
         </Pressable>
-      </View> : null}
+      </Animated.View> : null}
 
-      {toast ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 12) + (selected.size ? 76 : 8) }]}>
+      {toast ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 12) + (selecting ? 76 : 8) }]}>
         <Text style={styles.toastText}>{toast}</Text>
       </View> : null}
 
-      {sheet === 'status' ? <OptionSheet onClose={() => setSheet(null)} title="Status" options={[
-        { key: '', label: 'All runs', icon: 'lucide:layers', hint: counts ? `${counts.total.toLocaleString()} runs` : undefined, selected: !status },
-        { key: 'succeeded', label: 'Successful', icon: 'lucide:circle-check', tone: STATUS.succeeded.color, hint: counts ? `${counts.succeeded.toLocaleString()} runs` : undefined, selected: status === 'succeeded' },
-        { key: 'failed', label: 'Failed', icon: 'lucide:circle-x', tone: STATUS.failed.color, hint: counts ? `${counts.failed.toLocaleString()} runs` : undefined, selected: status === 'failed' },
-        { key: 'running', label: 'In progress', icon: 'lucide:loader', tone: STATUS.running.color, hint: counts ? `${counts.running.toLocaleString()} runs` : undefined, selected: status === 'running' },
-      ]} onSelect={(key) => setStatus((key || undefined) as HistoryStatus | undefined)} /> : null}
-      {sheet === 'date' ? <DateSheet onApply={setDate} onClose={() => setSheet(null)} value={date} /> : null}
-      {sheet === 'workflows' ? <WorkflowsSheet onApply={setWorkflowIds} onClose={() => setSheet(null)} value={workflowIds} workflows={workflows} /> : null}
-      {sheet === 'folders' ? <FoldersSheet onClose={() => setSheet(null)} /> : null}
+      {filterOpen ? <FilterSheet onApply={setFilters} onClose={() => setFilterOpen(false)} value={filters} workflows={workflows} /> : null}
       {openRun ? <RunDetailSheet apps={apps} onClose={() => setOpenRun(null)} onReplay={(run) => { setOpenRun(null); void replay([run]); }} run={openRun} /> : null}
     </View>
   );
-}
-
-function StatCell({ label, value, tone }: { label: string; value: string; tone?: string }) {
-  return <View style={styles.statCell}>
-    <Text numberOfLines={1} style={styles.statValue}>{value}</Text>
-    <View style={styles.statLabelRow}>
-      {tone ? <View style={[styles.statDot, { backgroundColor: tone }]} /> : null}
-      <Text numberOfLines={1} style={styles.statLabel}>{label}</Text>
-    </View>
-  </View>;
-}
-
-function FilterChip({ icon, label, active, onPress }: { icon: Icon; label: string; active: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ selected: active }} onPress={onPress}
-    style={({ pressed }) => [styles.chip, active && styles.chipActive, pressed && styles.pressed]}>
-    <IconifyIcon color={active ? '#FFFFFF' : INK} name={icon} size={14} />
-    <Text numberOfLines={1} style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
-    <IconifyIcon color={active ? 'rgba(255,255,255,0.7)' : MUTED} name="lucide:chevron-down" size={14} />
-  </Pressable>;
 }
 
 function StatusBadge({ run }: { run: WorkflowRun }) {
@@ -372,25 +345,34 @@ function StatusBadge({ run }: { run: WorkflowRun }) {
   </View>;
 }
 
-function RunRow({ run, apps, onPress, onLongPress, selected, selecting }: {
-  run: HistoryRun; apps: Record<string, { icon: Icon }>; onPress: () => void; onLongPress: () => void;
-  selected: boolean; selecting: boolean; first?: boolean; last?: boolean;
+function RunRow({ run, apps, onPress, onLongPress, selected }: {
+  run: HistoryRun; apps: Record<string, { icon: Icon }>; onPress: () => void; onLongPress: () => void; selected: boolean;
 }) {
   const state = runState(run);
   const tone = STATUS[state];
   const firstApp = run.steps[0]?.app;
   const done = run.steps.filter((step) => step.status === 'succeeded').length;
-  return <Pressable accessibilityHint="Opens run details" accessibilityLabel={`${run.workflowName}, ${tone.label}`} accessibilityRole="button"
-    accessibilityState={{ selected }} delayLongPress={300} onLongPress={onLongPress} onPress={onPress}
+  // The app icon flips to a check when the run is selected.
+  const flip = useRef(new Animated.Value(selected ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.spring(flip, { toValue: selected ? 1 : 0, damping: 16, stiffness: 320, mass: 0.6, useNativeDriver: NATIVE }).start();
+  }, [selected, flip]);
+  const iconStyle = { opacity: flip.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }), transform: [{ scale: flip.interpolate({ inputRange: [0, 1], outputRange: [1, 0.5] }) }] };
+  const checkStyle = { opacity: flip, transform: [{ scale: flip.interpolate({ inputRange: [0, 1], outputRange: [0.5, 1] }) }] };
+
+  return <Pressable accessibilityHint={selected ? 'Tap to deselect' : 'Opens run details. Long press to select.'} accessibilityLabel={`${run.workflowName}, ${tone.label}`}
+    accessibilityRole="button" accessibilityState={{ selected }} delayLongPress={260} onLongPress={onLongPress} onPress={onPress}
     style={({ pressed }) => [styles.row, selected && styles.rowSelected, pressed && !selected && styles.rowPressed]}>
-    {selecting ? <View style={[styles.checkbox, selected && styles.checkboxOn]}>
-      {selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}
-    </View> : null}
     <View style={styles.rowIcon}>
-      <IconifyIcon color={firstApp && apps[firstApp] ? undefined : MUTED} name={(firstApp && apps[firstApp]?.icon) || 'lucide:zap'} size={20} />
-      <View style={[styles.rowStatus, { backgroundColor: tone.color }]}>
+      <Animated.View style={[styles.rowIconInner, iconStyle]}>
+        <IconifyIcon color={firstApp && apps[firstApp] ? undefined : MUTED} name={(firstApp && apps[firstApp]?.icon) || 'lucide:zap'} size={20} />
+      </Animated.View>
+      <Animated.View style={[styles.rowIconInner, styles.rowCheck, checkStyle]}>
+        <IconifyIcon color="#FFFFFF" name="lucide:check" size={20} />
+      </Animated.View>
+      <Animated.View style={[styles.rowStatus, { backgroundColor: tone.color }, iconStyle]}>
         {state === 'running' ? <View style={styles.rowStatusPulse} /> : <IconifyIcon color="#FFFFFF" name={tone.icon} size={9} />}
-      </View>
+      </Animated.View>
     </View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text numberOfLines={1} style={styles.rowTitle}>{run.workflowName}</Text>
@@ -434,43 +416,119 @@ function Sheet({ onClose, children, tall = false }: { onClose: () => void; child
   </Modal>;
 }
 
-function SheetHeader({ title, action, onAction }: { title: string; action?: string; onAction?: () => void }) {
+function SheetHeader({ title, action, onAction, onBack }: { title: string; action?: string; onAction?: () => void; onBack?: () => void }) {
   return <View style={styles.sheetHead}>
-    <View style={styles.sheetHeadSide} />
-    <Text style={styles.sheetTitle}>{title}</Text>
-    <View style={[styles.sheetHeadSide, { alignItems: 'flex-end' }]}>
-      {action ? <Pressable accessibilityRole="button" hitSlop={8} onPress={onAction}><Text style={styles.sheetAction}>{action}</Text></Pressable> : null}
-    </View>
+    {onBack ? <Pressable accessibilityLabel="Back" hitSlop={8} onPress={onBack} style={styles.sheetBack}>
+      <IconifyIcon color={INK} name="lucide:chevron-left" size={20} />
+    </Pressable> : null}
+    <Text numberOfLines={1} style={styles.sheetTitle}>{title}</Text>
+    {action ? <Pressable accessibilityRole="button" hitSlop={8} onPress={onAction}><Text style={styles.sheetAction}>{action}</Text></Pressable> : null}
   </View>;
 }
 
-function OptionSheet({ title, options, onSelect, onClose }: {
-  title: string; options: { key: string; label: string; icon: Icon; hint?: string; tone?: string; selected: boolean }[];
-  onSelect: (key: string) => void; onClose: () => void;
+function OptionRow({ label, hint, icon, tone, selected, onPress }: {
+  label: string; hint?: string; icon?: Icon; tone?: string; selected: boolean; onPress: () => void;
 }) {
-  return <Sheet onClose={onClose}>{(close) => <>
-    <SheetHeader title={title} />
-    <View style={{ gap: 6 }}>
-      {options.map((option) => <OptionRow hint={option.hint} icon={option.icon} key={option.key || 'all'} label={option.label}
-        onPress={() => { onSelect(option.key); close(); }} selected={option.selected} tone={option.tone} />)}
-    </View>
-  </>}</Sheet>;
-}
-
-function OptionRow({ label, hint, icon, tone, selected, onPress, multi = false }: {
-  label: string; hint?: string; icon?: Icon; tone?: string; selected: boolean; onPress: () => void; multi?: boolean;
-}) {
-  return <Pressable accessibilityRole={multi ? 'checkbox' : 'radio'} accessibilityState={multi ? { checked: selected } : { selected }} onPress={onPress}
+  return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected }} onPress={onPress}
     style={({ pressed }) => [styles.option, selected && styles.optionOn, pressed && styles.pressed]}>
     {icon ? <View style={styles.optionIcon}><IconifyIcon color={tone ?? INK} name={icon} size={16} /></View> : null}
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text numberOfLines={1} style={styles.optionText}>{label}</Text>
       {hint ? <Text numberOfLines={1} style={styles.optionHint}>{hint}</Text> : null}
     </View>
-    {multi
-      ? <View style={[styles.checkbox, selected && styles.checkboxOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}</View>
-      : <View style={[styles.radio, selected && styles.radioOn]}>{selected ? <View style={styles.radioDot} /> : null}</View>}
+    <View style={[styles.checkbox, selected && styles.checkboxOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}</View>
   </Pressable>;
+}
+
+function Pill({ label, active, onPress, dot, onRemove }: { label: string; active: boolean; onPress?: () => void; dot?: string; onRemove?: () => void }) {
+  return <Pressable accessibilityRole={onRemove ? 'button' : 'radio'} accessibilityState={{ selected: active }} onPress={onRemove ?? onPress}
+    style={({ pressed }) => [styles.pill, active && styles.pillOn, pressed && styles.pressed]}>
+    {dot ? <View style={[styles.pillDot, { backgroundColor: active ? '#FFFFFF' : dot }]} /> : null}
+    <Text numberOfLines={1} style={[styles.pillText, active && styles.pillTextOn]}>{label}</Text>
+    {onRemove ? <IconifyIcon color="rgba(255,255,255,0.75)" name="lucide:x" size={13} /> : null}
+  </Pressable>;
+}
+
+function FilterSection({ title, action, onAction, children, last = false }: { title: string; action?: ReactNode; onAction?: () => void; children?: ReactNode; last?: boolean }) {
+  return <View style={[styles.fSection, last && { borderBottomWidth: 0 }]}>
+    <Pressable disabled={!onAction} onPress={onAction} style={styles.fSectionHead}>
+      <Text style={styles.fSectionTitle}>{title}</Text>
+      {action}
+    </Pressable>
+    {children}
+  </View>;
+}
+
+const WEEK = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const WORKFLOW_STATE: Record<Workflow['status'], { label: string; color: string }> = {
+  active: { label: 'On', color: '#1F8A5B' },
+  paused: { label: 'Paused', color: '#A0A0A0' },
+  error: { label: 'Needs attention', color: '#D93D42' },
+  draft: { label: 'Draft', color: '#A0A0A0' },
+};
+const STATUS_OPTIONS: { key?: HistoryStatus; label: string; dot?: string }[] = [
+  { label: 'All' },
+  { key: 'succeeded', label: 'Successful', dot: '#1F8A5B' },
+  { key: 'failed', label: 'Failed', dot: '#D93D42' },
+  { key: 'running', label: 'In progress', dot: '#B87700' },
+];
+
+type FilterPage = 'main' | 'workflows' | 'calendar' | 'folders';
+
+/** One drawer for every filter. Edits stay in a draft until "Show results". */
+function FilterSheet({ value, workflows, onApply, onClose }: { value: Filters; workflows: Workflow[]; onApply: (f: Filters) => void; onClose: () => void }) {
+  const [draft, setDraft] = useState<Filters>(value);
+  const [pageKey, setPageKey] = useState<FilterPage>('main');
+  const slide = useRef(new Animated.Value(1)).current;
+  const dir = useRef(1);
+  const go = (next: FilterPage) => {
+    dir.current = next === 'main' ? -1 : 1;
+    slide.setValue(0);
+    setPageKey(next);
+    Animated.timing(slide, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start();
+  };
+  const pageStyle = { flex: 1, opacity: slide, transform: [{ translateX: slide.interpolate({ inputRange: [0, 1], outputRange: [24 * dir.current, 0] }) }] };
+  const count = filterCount(draft);
+  const names = draft.workflowIds.map((id) => workflows.find((w) => w.id === id)?.name).filter(Boolean) as string[];
+
+  return <Sheet onClose={onClose} tall>{(close) => <Animated.View style={pageStyle}>
+    {pageKey === 'main' ? <>
+      <SheetHeader action={count ? 'Reset' : undefined} onAction={() => setDraft(NO_FILTERS)} title="Filters" />
+      <ScrollView contentContainerStyle={{ paddingBottom: 8 }} showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
+        <FilterSection title="Status">
+          <View style={styles.pillWrap}>
+            {STATUS_OPTIONS.map((o) => <Pill active={draft.status === o.key} dot={o.dot} key={o.label} label={o.label} onPress={() => setDraft({ ...draft, status: o.key })} />)}
+          </View>
+        </FilterSection>
+        <FilterSection title="Date">
+          <View style={styles.pillWrap}>
+            {DATE_PRESETS.map((p) => <Pill active={draft.date.key === p.key} key={p.key} label={p.label} onPress={() => setDraft({ ...draft, date: { key: p.key } })} />)}
+            <Pill active={draft.date.key === 'custom'} label={draft.date.key === 'custom' ? dateLabel(draft.date) : 'Custom range'} onPress={() => go('calendar')} />
+          </View>
+        </FilterSection>
+        <FilterSection action={<View style={styles.fLink}><Text style={styles.fLinkText}>{names.length ? 'Edit' : 'Choose'}</Text><IconifyIcon color={INK} name="lucide:chevron-right" size={16} /></View>}
+          onAction={() => go('workflows')} title="Workflows">
+          {names.length ? <View style={styles.pillWrap}>
+            {draft.workflowIds.map((id) => {
+              const name = workflows.find((w) => w.id === id)?.name;
+              return name ? <Pill active key={id} label={name} onRemove={() => setDraft({ ...draft, workflowIds: draft.workflowIds.filter((x) => x !== id) })} /> : null;
+            })}
+          </View> : <Text style={styles.fHint}>All workflows</Text>}
+        </FilterSection>
+        <FilterSection action={<View style={styles.fLink}><View style={styles.soonPill}><Text style={styles.soonText}>Soon</Text></View><IconifyIcon color={MUTED} name="lucide:chevron-right" size={16} /></View>}
+          last onAction={() => go('folders')} title="Folders">
+          <Text style={styles.fHint}>All folders</Text>
+        </FilterSection>
+      </ScrollView>
+      <SheetFooter onPrimary={() => { onApply(draft); close(); }} primary={count ? `Show results · ${count} ${count === 1 ? 'filter' : 'filters'}` : 'Show results'} />
+    </> : null}
+
+    {pageKey === 'calendar' ? <CalendarRange onBack={() => go('main')} onDone={(date) => { setDraft({ ...draft, date }); go('main'); }} value={draft.date} /> : null}
+
+    {pageKey === 'workflows' ? <WorkflowPicker onBack={() => go('main')} onDone={(ids) => { setDraft({ ...draft, workflowIds: ids }); go('main'); }} value={draft.workflowIds} workflows={workflows} /> : null}
+
+    {pageKey === 'folders' ? <FoldersPage onBack={() => go('main')} /> : null}
+  </Animated.View>}</Sheet>;
 }
 
 function SheetFooter({ primary, onPrimary, secondary, onSecondary, disabled }: {
@@ -486,16 +544,11 @@ function SheetFooter({ primary, onPrimary, secondary, onSecondary, disabled }: {
   </View>;
 }
 
-const WEEK = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-
-/** Presets plus a custom range picked on a month calendar. */
-function DateSheet({ value, onApply, onClose }: { value: DateFilter; onApply: (value: DateFilter) => void; onClose: () => void }) {
-  const [custom, setCustom] = useState(value.key === 'custom');
-  const [from, setFrom] = useState<Date | null>(value.from ? new Date(value.from) : null);
-  const [to, setTo] = useState<Date | null>(value.to ? new Date(value.to) : null);
+function CalendarRange({ value, onDone, onBack }: { value: DateFilter; onDone: (value: DateFilter) => void; onBack: () => void }) {
+  const [from, setFrom] = useState<Date | null>(value.key === 'custom' && value.from ? startOfDay(new Date(value.from)) : null);
+  const [to, setTo] = useState<Date | null>(value.key === 'custom' && value.to ? startOfDay(new Date(value.to)) : null);
   const today = startOfDay(new Date());
   const [month, setMonth] = useState(() => { const d = from ?? today; return new Date(d.getFullYear(), d.getMonth(), 1); });
-
   const pick = (day: Date) => {
     if (!from || to) { setFrom(day); setTo(null); return; }
     if (day < from) { setTo(from); setFrom(day); } else setTo(day);
@@ -507,12 +560,9 @@ function DateSheet({ value, onApply, onClose }: { value: DateFilter; onApply: (v
   }, [month]);
   const atCurrentMonth = month.getFullYear() === today.getFullYear() && month.getMonth() === today.getMonth();
 
-  return <Sheet onClose={onClose}>{(close) => <>
-    <SheetHeader action={custom ? 'Presets' : undefined} onAction={() => setCustom(false)} title={custom ? 'Custom range' : 'Date'} />
-    {!custom ? <View style={{ gap: 6 }}>
-      {DATE_PRESETS.map((preset) => <OptionRow key={preset.key} label={preset.label} onPress={() => { onApply({ key: preset.key }); close(); }} selected={value.key === preset.key} />)}
-      <OptionRow hint={value.key === 'custom' ? dateLabel(value) : 'Pick start and end dates'} label="Custom range" onPress={() => setCustom(true)} selected={value.key === 'custom'} />
-    </View> : <>
+  return <>
+    <SheetHeader action={from ? 'Clear' : undefined} onAction={() => { setFrom(null); setTo(null); }} onBack={onBack} title="Custom range" />
+    <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
       <View style={styles.rangeSummary}>
         <View style={[styles.rangeBox, !from && styles.rangeBoxActive]}>
           <Text style={styles.rangeLabel}>From</Text>
@@ -553,48 +603,40 @@ function DateSheet({ value, onApply, onClose }: { value: DateFilter; onApply: (v
         })}
       </View>
       <Text style={styles.calNote}>Run history is kept for 30 days.</Text>
-      <SheetFooter disabled={!from} onPrimary={() => { if (from) { onApply({ key: 'custom', from: from.toISOString(), to: (to ?? from).toISOString() }); close(); } }}
-        onSecondary={() => { setFrom(null); setTo(null); }} primary="Apply" secondary="Reset" />
-    </>}
-  </>}</Sheet>;
+    </ScrollView>
+    <SheetFooter disabled={!from} onPrimary={() => { if (from) onDone({ key: 'custom', from: from.toISOString(), to: (to ?? from).toISOString() }); }} primary="Use these dates" />
+  </>;
 }
 
-const WORKFLOW_STATE: Record<Workflow['status'], { label: string; color: string }> = {
-  active: { label: 'On', color: '#1F8A5B' },
-  paused: { label: 'Paused', color: '#A0A0A0' },
-  error: { label: 'Needs attention', color: '#D93D42' },
-  draft: { label: 'Draft', color: '#A0A0A0' },
-};
-
-function WorkflowsSheet({ workflows, value, onApply, onClose }: { workflows: Workflow[]; value: string[]; onApply: (ids: string[]) => void; onClose: () => void }) {
+function WorkflowPicker({ workflows, value, onDone, onBack }: { workflows: Workflow[]; value: string[]; onDone: (ids: string[]) => void; onBack: () => void }) {
   const [picked, setPicked] = useState<Set<string>>(new Set(value));
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
   const shown = needle ? workflows.filter((w) => w.name.toLowerCase().includes(needle)) : workflows;
   const toggle = (id: string) => setPicked((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 
-  return <Sheet onClose={onClose} tall>{(close) => <>
-    <SheetHeader action={picked.size ? 'Clear' : undefined} onAction={() => setPicked(new Set())} title="Workflows" />
-    <View style={[styles.search, { marginTop: 0, marginBottom: 10 }]}>
-      <IconifyIcon color={MUTED} name="lucide:search" size={16} />
-      <TextInput autoCorrect={false} onChangeText={setQuery} placeholder="Search workflows" placeholderTextColor="#A3A3A3" style={styles.searchInput} value={query} />
+  return <>
+    <SheetHeader action={picked.size ? 'Clear' : undefined} onAction={() => setPicked(new Set())} onBack={onBack} title="Workflows" />
+    <View style={styles.sheetSearch}>
+      <IconifyIcon color="#9A9A9A" name="lucide:search" size={16} />
+      <TextInput autoCorrect={false} onChangeText={setQuery} placeholder="Search workflows" placeholderTextColor="#9A9A9A" selectionColor={INK} style={styles.searchInput} value={query} />
     </View>
     <ScrollView contentContainerStyle={{ gap: 6, paddingBottom: 4 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
       {shown.map((w) => {
         const state = WORKFLOW_STATE[w.status];
-        return <OptionRow hint={state.label} icon="lucide:workflow" key={w.id} label={w.name} multi onPress={() => toggle(w.id)} selected={picked.has(w.id)} tone={state.color} />;
+        return <OptionRow hint={state.label} icon="lucide:workflow" key={w.id} label={w.name} onPress={() => toggle(w.id)} selected={picked.has(w.id)} tone={state.color} />;
       })}
       {!shown.length ? <Text style={[styles.stateText, { marginTop: 24 }]}>{workflows.length ? `No workflows match “${query.trim()}”.` : 'You have no workflows yet.'}</Text> : null}
     </ScrollView>
-    <SheetFooter onPrimary={() => { onApply([...picked]); close(); }} primary={picked.size ? `Show ${picked.size} ${picked.size === 1 ? 'workflow' : 'workflows'}` : 'Show all workflows'} />
-  </>}</Sheet>;
+    <SheetFooter onPrimary={() => onDone([...picked])} primary={picked.size ? `Select ${picked.size} ${picked.size === 1 ? 'workflow' : 'workflows'}` : 'All workflows'} />
+  </>;
 }
 
-/** Folder filter UI; folders are not stored yet, so this explains the feature and stays inert. */
-function FoldersSheet({ onClose }: { onClose: () => void }) {
-  return <Sheet onClose={onClose}>{(close) => <>
-    <SheetHeader title="Folders" />
-    <View style={styles.folderEmpty}>
+/** Folder filter UI; folders are not stored yet, so it explains the feature and stays inert. */
+function FoldersPage({ onBack }: { onBack: () => void }) {
+  return <>
+    <SheetHeader onBack={onBack} title="Folders" />
+    <View style={[styles.folderEmpty, { flex: 1, justifyContent: 'center' }]}>
       <View style={styles.folderArt}>
         <View style={[styles.folderTile, { transform: [{ rotate: '-8deg' }, { translateX: -14 }] }]}><IconifyIcon color="#B5B5B5" name="lucide:folder" size={22} /></View>
         <View style={[styles.folderTile, styles.folderTileFront]}><IconifyIcon color={INK} name="lucide:folder-open" size={24} /></View>
@@ -604,12 +646,8 @@ function FoldersSheet({ onClose }: { onClose: () => void }) {
       <Text style={styles.stateTitle}>Organise workflows into folders</Text>
       <Text style={styles.stateText}>Group related workflows, then filter history by folder to see every run for a project or team at once.</Text>
     </View>
-    <View style={{ gap: 6, opacity: 0.45 }} pointerEvents="none">
-      <OptionRow icon="lucide:folder" label="Marketing" hint="0 workflows" multi onPress={() => undefined} selected={false} />
-      <OptionRow icon="lucide:folder" label="Sales" hint="0 workflows" multi onPress={() => undefined} selected={false} />
-    </View>
-    <SheetFooter onPrimary={close} primary="Got it" />
-  </>}</Sheet>;
+    <SheetFooter onPrimary={onBack} primary="Back to filters" />
+  </>;
 }
 
 function RunDetailSheet({ run: summary, apps, onClose, onReplay }: {
@@ -720,38 +758,37 @@ const styles = StyleSheet.create({
   // Header mirrors the Activity page: large title left, profile right.
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   title: { ...t, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
+  headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
+  circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
+  circleOn: { backgroundColor: INK, borderColor: INK },
+  filterBadge: {
+    alignItems: 'center', backgroundColor: '#FF5A1F', borderColor: '#FFFFFF', borderRadius: 9, borderWidth: 2, height: 18, justifyContent: 'center',
+    left: 22, minWidth: 18, paddingHorizontal: 3, position: 'absolute', top: -5,
+  },
+  filterBadgeText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 10, fontWeight: '700' },
   avatarButton: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
   avatarImage: { borderRadius: 17, height: 34, width: 34 },
   avatarFallback: { alignItems: 'center', backgroundColor: '#1D1D1F', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
   avatarText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 12, fontWeight: '700' },
 
-  search: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 14, flexDirection: 'row', gap: 10, height: 46, marginTop: 8, paddingHorizontal: 14 },
-  searchInput: { ...t, flex: 1, fontSize: 15, height: '100%', outlineStyle: 'none' } as object,
-
-  filterScroll: { marginHorizontal: -16, marginTop: 12 },
-  filterBar: { alignItems: 'center', gap: 8, paddingHorizontal: 16 },
-  chip: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#E6E6E6', borderRadius: 999, borderWidth: 1, flexDirection: 'row', gap: 6, height: 36, maxWidth: 220, paddingLeft: 12, paddingRight: 10 },
-  chipActive: { backgroundColor: INK, borderColor: INK },
-  chipText: { ...t, flexShrink: 1, fontSize: 13, fontWeight: '500' },
-  chipTextActive: { color: '#FFFFFF' },
-  clearChip: { height: 36, justifyContent: 'center', paddingHorizontal: 6 },
-  clearChipText: { ...t, fontSize: 13, fontWeight: '600', textDecorationLine: 'underline' },
-
-  stats: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 18, flexDirection: 'row', marginTop: 16, paddingVertical: 14 },
-  statCell: { alignItems: 'center', flex: 1, paddingHorizontal: 4 },
-  statValue: { ...t, fontSize: 18, fontWeight: '600', letterSpacing: -0.5 },
-  statLabelRow: { alignItems: 'center', flexDirection: 'row', gap: 5, marginTop: 3 },
-  statDot: { borderRadius: 3, height: 6, width: 6 },
-  statLabel: { ...t, color: MUTED, fontSize: 11.5 },
-  statsDivider: { backgroundColor: '#E4E4E4', height: 28, width: StyleSheet.hairlineWidth },
+  // Same offset as the Activity page's date row (8px under the header, plus its item padding).
+  search: {
+    alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 24, borderWidth: 1.5,
+    flexDirection: 'row', gap: 10, height: 48, marginTop: 12, paddingLeft: 16, paddingRight: 12,
+  },
+  searchFocused: { backgroundColor: '#FFFFFF', borderColor: INK },
+  searchInput: { ...t, flex: 1, fontSize: 15.5, height: '100%', letterSpacing: -0.1, outlineStyle: 'none' } as object,
+  searchClear: { alignItems: 'center', backgroundColor: '#B8B8B8', borderRadius: 9, height: 18, justifyContent: 'center', width: 18 },
 
   sectionHead: { alignItems: 'baseline', flexDirection: 'row', gap: 8, marginBottom: 10, marginTop: 26, paddingHorizontal: 2 },
   sectionTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
   sectionCount: { ...t, color: '#A0A0A0', fontSize: 13 },
   row: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EFEFEF', borderRadius: 20, borderWidth: 1, flexDirection: 'row', gap: 12, marginBottom: 8, padding: 12, paddingRight: 16 },
   rowPressed: { backgroundColor: '#FAFAFA' },
-  rowSelected: { backgroundColor: SURFACE, borderColor: INK },
-  rowIcon: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 22, height: 44, justifyContent: 'center', width: 44 },
+  rowSelected: { backgroundColor: '#FAFAFA', borderColor: '#D6D6D6' },
+  rowIcon: { height: 44, width: 44 },
+  rowIconInner: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 22, height: 44, justifyContent: 'center', left: 0, position: 'absolute', top: 0, width: 44 },
+  rowCheck: { backgroundColor: INK },
   rowStatus: { alignItems: 'center', borderColor: '#FFFFFF', borderRadius: 9, borderWidth: 2, bottom: -2, height: 18, justifyContent: 'center', position: 'absolute', right: -2, width: 18 },
   rowStatusPulse: { backgroundColor: '#FFFFFF', borderRadius: 2, height: 4, width: 4 },
   rowTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
@@ -760,9 +797,6 @@ const styles = StyleSheet.create({
   rowTime: { ...t, color: MUTED, fontSize: 12.5 },
   checkbox: { alignItems: 'center', borderColor: '#C8C8C8', borderRadius: 7, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
   checkboxOn: { backgroundColor: INK, borderColor: INK },
-  radio: { alignItems: 'center', borderColor: '#C8C8C8', borderRadius: 11, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
-  radioOn: { borderColor: INK, borderWidth: 6 },
-  radioDot: { backgroundColor: '#FFFFFF', borderRadius: 3, height: 6, width: 6 },
   badge: { alignItems: 'center', borderRadius: 999, flexDirection: 'row', gap: 4, height: 24, paddingHorizontal: 9 },
   badgeText: { fontFamily: Fonts.sans, fontSize: 12, fontWeight: '600' },
 
@@ -792,11 +826,26 @@ const styles = StyleSheet.create({
   } as object,
   sheetTall: { height: '82%' },
   grabber: { alignSelf: 'center', backgroundColor: '#E4E4E4', borderRadius: 3, height: 5, marginBottom: 10, marginTop: 10, width: 38 },
-  sheetHead: { alignItems: 'center', flexDirection: 'row', height: 40, marginBottom: 10 },
-  sheetHeadSide: { flex: 1 },
-  sheetTitle: { ...t, fontSize: 17, fontWeight: '700', letterSpacing: -0.3, textAlign: 'center' },
-  sheetAction: { ...t, fontSize: 14, fontWeight: '600' },
-  sheetFooter: { flexDirection: 'row', gap: 8, paddingTop: 14 },
+  sheetHead: { alignItems: 'center', flexDirection: 'row', gap: 6, height: 44, marginBottom: 6 },
+  sheetBack: { alignItems: 'center', height: 34, justifyContent: 'center', marginLeft: -8, width: 34 },
+  sheetTitle: { ...t, flex: 1, fontSize: 22, fontWeight: '700', letterSpacing: -0.6 },
+  sheetAction: { ...t, fontSize: 14, fontWeight: '600', textDecorationLine: 'underline' },
+  sheetFooter: { flexDirection: 'row', gap: 8, paddingTop: 12 },
+  sheetSearch: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 14, flexDirection: 'row', gap: 10, height: 44, marginBottom: 10, paddingHorizontal: 14 },
+
+  // Filter drawer: hairline-separated sections, tappable pills, "Choose >" links.
+  fSection: { borderBottomColor: '#EEEEEE', borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 16 },
+  fSectionHead: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12, minHeight: 22 },
+  fSectionTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  fLink: { alignItems: 'center', flexDirection: 'row', gap: 4 },
+  fLinkText: { ...t, fontSize: 13.5, fontWeight: '600' },
+  fHint: { ...t, color: MUTED, fontSize: 13.5, marginTop: -4 },
+  pillWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  pill: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 999, flexDirection: 'row', gap: 7, height: 38, maxWidth: '100%', paddingHorizontal: 15 },
+  pillOn: { backgroundColor: INK },
+  pillDot: { borderRadius: 4, height: 7, width: 7 },
+  pillText: { ...t, flexShrink: 1, fontSize: 13.5, fontWeight: '500' },
+  pillTextOn: { color: '#FFFFFF', fontWeight: '600' },
   option: { alignItems: 'center', backgroundColor: '#F4F4F6', borderColor: 'transparent', borderRadius: 18, borderWidth: 1.5, flexDirection: 'row', gap: 12, minHeight: 56, paddingHorizontal: 14, paddingVertical: 10 },
   optionOn: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
   optionIcon: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
