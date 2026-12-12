@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsInt, IsMongoId, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateNested,
+  ArrayMaxSize, IsArray, IsDateString, IsIn, IsInt, IsMongoId, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateNested,
 } from 'class-validator';
 
 export class WorkflowStepDto {
@@ -84,6 +84,42 @@ export class UpdateWorkflowDto {
   @Min(60)
   @Max(86_400)
   pollIntervalSeconds?: number;
+}
+
+/** Filters for the cross-workflow run history (like Zapier's Zap history). */
+export class RunHistoryDto {
+  @IsOptional()
+  @IsIn(['succeeded', 'failed', 'running'])
+  status?: 'succeeded' | 'failed' | 'running';
+
+  @IsOptional()
+  @IsMongoId()
+  workflowId?: string;
+
+  @IsOptional()
+  @IsDateString()
+  from?: string;
+
+  @IsOptional()
+  @IsDateString()
+  to?: string;
+
+  /** Cursor: only runs created before this time. */
+  @IsOptional()
+  @IsDateString()
+  before?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  search?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  limit?: number;
 }
 
 export class ListRunsDto {

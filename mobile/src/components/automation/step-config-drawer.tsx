@@ -15,6 +15,7 @@ import type { StepIssue } from '@/components/automation/step-status';
 import { cached, invalidateCached, peekCached } from '@/auth/request-cache';
 import { useAuth } from '@/auth/auth-context';
 import * as SecureStore from 'expo-secure-store';
+import Svg, { Path } from 'react-native-svg';
 
 /** Remembers the account last chosen per provider, so new steps start with it selected. */
 const lastAccountKey = (provider: string) => `taskvyn.last-account.${provider.replace(/[^a-zA-Z0-9._-]/g, '')}`;
@@ -158,15 +159,16 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
 
   return <PickerContext.Provider value={setPicker}><View style={styles.layer}>
     <Animated.View style={[styles.scrim, { opacity: scrimOpacity }]}><Pressable accessibilityLabel="Close configuration" onPress={onClose} style={{ flex: 1 }} /></Animated.View>
-    <Animated.View style={[styles.drawer, { paddingBottom: Math.max(insets.bottom, 18), opacity: sheetOpacity, transform: [{ translateY }, { translateY: drag }] }]}>
+    {/* Outer frame moves the sheet; the inner card clips content, so the badge can overhang the top edge. */}
+    <Animated.View style={[styles.drawerFrame, { bottom: Math.max(insets.bottom, 8), opacity: sheetOpacity, transform: [{ translateY }, { translateY: drag }] }]}>
+    <View style={styles.drawer}>
       {picker ? <Animated.View style={{ flex: 1, opacity: pickerSlide, transform: [{ translateX: pickerSlide.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) }] }}>
-        <View {...dragPan.panHandlers} style={styles.grabberArea}><View style={styles.grabber} /></View>
+        <View {...dragPan.panHandlers} style={styles.grabberArea} />
         <PickerPage entry={picker} key={picker.id} />
       </Animated.View> : null}
       {/* Kept mounted (only hidden) while picking so field state survives. */}
       <Animated.View style={[{ flex: 1 }, picker ? { display: 'none' } : { opacity: pickerSlide, transform: [{ translateX: pickerSlide.interpolate({ inputRange: [0, 1], outputRange: [-24, 0] }) }] }]}>
       <View {...dragPan.panHandlers} style={[styles.head, scrolled && styles.headScrolled]}>
-      <View style={styles.grabber} />
       <View style={styles.topBar}>
         {page > 0 ? <Pressable accessibilityLabel="Back" hitSlop={8} onPress={() => goTo(page - 1)} style={({ pressed }) => [styles.roundBtn, pressed && styles.pressed]}>
           <IconifyIcon color="#141518" name="lucide:chevron-left" size={20} />
@@ -174,15 +176,9 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
         <View accessibilityLabel={`Workflow step ${stepNumber}, page ${page + 1} of 3`} style={styles.progress}>
           {PAGES.map((label, index) => <View key={label} style={[styles.progressBar, index <= page && styles.progressBarOn, index === page && styles.progressBarCurrent]} />)}
         </View>
-        <Pressable accessibilityLabel="Close configuration" hitSlop={8} onPress={onClose} style={({ pressed }) => [styles.roundBtn, pressed && styles.pressed]}>
-          <IconifyIcon color="#141518" name="lucide:x" size={18} />
-        </Pressable>
+        <View style={styles.roundSpacer} />
       </View>
-
-      <View style={styles.hero}>
-        <IconifyIcon name={app.icon} size={36} />
-        {catalog === null ? <Text style={styles.title}>{app.label} isn’t supported yet</Text> : null}
-      </View>
+      {catalog === null ? <Text style={[styles.title, { textAlign: 'center', marginTop: 8 }]}>{app.label} isn’t supported yet</Text> : null}
       </View>
 
       {catalog === undefined && !catalogError ? <View style={styles.center}><ActivityIndicator color="#141518" /></View> : null}
@@ -245,6 +241,14 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
         </Pressable>
       </View> : null}
       </Animated.View>
+    </View>
+    <View {...dragPan.panHandlers} accessibilityLabel={app.label} style={styles.appBadge}>
+      {/* Smooth hill with concave shoulders so it flows out of the card's top edge. */}
+      <Svg height={BADGE_H + 1} style={StyleSheet.absoluteFill} viewBox={`0 0 ${BADGE_W} ${BADGE_H + 1}`} width={BADGE_W}>
+        <Path d={`M0 ${BADGE_H + 1} L0 ${BADGE_H} C40 ${BADGE_H} 44 0 ${BADGE_W / 2} 0 C${BADGE_W - 44} 0 ${BADGE_W - 40} ${BADGE_H} ${BADGE_W} ${BADGE_H} L${BADGE_W} ${BADGE_H + 1} Z`} fill="#FFFFFF" />
+      </Svg>
+      <IconifyIcon name={app.icon} size={30} />
+    </View>
     </Animated.View>
   </View></PickerContext.Provider>;
 }
@@ -252,6 +256,9 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
 function SectionLabel({ text }: { text: string }) {
   return <Text style={styles.label}>{text}</Text>;
 }
+
+const BADGE_W = 156;
+const BADGE_H = 30;
 
 const SEARCH_THRESHOLD = 8;
 
@@ -318,6 +325,15 @@ function PickerPage({ entry }: { entry: PickerEntry }) {
       {shown.length ? shown : <Text style={styles.pickerEmpty}>{needle ? `No results for “${query.trim()}”` : 'Nothing here yet.'}</Text>}
     </ScrollView>
   </View>;
+}
+
+/** Sign-in-with-Google style button; account connections always go through Google OAuth. */
+function GoogleConnectButton({ label, busy, onPress }: { label: string; busy: boolean; onPress: () => void }) {
+  return <Pressable accessibilityLabel={`${label} with Google`} accessibilityRole="button" accessibilityState={{ disabled: busy, busy }} disabled={busy} onPress={onPress}
+    style={({ pressed }) => [styles.googleBtn, pressed && styles.pressed, busy && styles.accountDisabled]}>
+    {busy ? <ActivityIndicator color="#25262B" size="small" /> : <IconifyIcon name="logos:google-icon" size={18} />}
+    <Text style={styles.googleBtnText}>{label}</Text>
+  </Pressable>;
 }
 
 function MenuRow({ label, hint, selected, onPress, leading, disabled, warning }: {
@@ -457,8 +473,7 @@ function AccountPicker({ appKey, appName, provider, value, onChange, open, onTog
           onPress={() => choose(account.id)} selected={value === account.id}
           warning={!authorized ? `Needs ${appName} permission — reconnect` : revoked ? 'Access revoked — reconnect' : undefined} />;
       })}
-      <MenuRow disabled={busy} label={busy ? 'Waiting for authorization…' : accounts.length ? 'Connect another account' : `Connect ${appName}`}
-        leading={<View style={styles.addIcon}>{busy ? <ActivityIndicator color="#141518" size="small" /> : <IconifyIcon color="#141518" name="lucide:plus" size={16} />}</View>}
+      <GoogleConnectButton busy={busy} label={busy ? 'Waiting for Google…' : accounts.length ? 'Connect another account' : `Connect ${appName}`}
         onPress={() => void connect()} />
     </Dropdown>
     {message ? <Text accessibilityRole="alert" style={[styles.message, isError && styles.error]}>{message}</Text> : null}
@@ -636,15 +651,21 @@ function isBlank(value: unknown) {
 const styles = StyleSheet.create({
   layer: { ...StyleSheet.absoluteFill, zIndex: 100, elevation: 100 } as object,
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: '#0E0F11' } as object,
+  drawerFrame: { position: 'absolute', left: 8, right: 8, bottom: 8, height: '72%' },
   drawer: {
-    position: 'absolute', left: 0, right: 0, bottom: 0, height: '72%',
-    borderTopLeftRadius: 28, borderTopRightRadius: 28, backgroundColor: '#FFFFFF',
+    // Floating card inset from the screen edges, rounded on every corner.
+    flex: 1, paddingBottom: 18,
+    borderRadius: 40, borderCurve: 'continuous', backgroundColor: '#FFFFFF',
     paddingHorizontal: 20, overflow: 'hidden',
-    boxShadow: '0 -10px 40px rgba(16,17,20,0.14)',
+    boxShadow: '0 12px 40px rgba(16,17,20,0.16)',
   } as object,
-  grabberArea: { marginHorizontal: -20, paddingBottom: 6 },
-  grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#E6E6E3', marginTop: 8 },
-  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
+  grabberArea: { marginHorizontal: -20, height: 44 },
+  appBadge: {
+    position: 'absolute', top: -BADGE_H, alignSelf: 'center', width: BADGE_W, height: BADGE_H + 1,
+    alignItems: 'center', paddingTop: 10,
+  },
+  grabber: { alignSelf: 'center', width: 38, height: 5, borderRadius: 3, backgroundColor: '#E4E4E4', marginTop: 10 },
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
   roundBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#F5F5F3', alignItems: 'center', justifyContent: 'center' },
   roundSpacer: { width: 34, height: 34 },
   pressed: { opacity: 0.7, transform: [{ scale: 0.98 }] },
@@ -652,7 +673,7 @@ const styles = StyleSheet.create({
   progressBar: { width: 18, height: 3, borderRadius: 2, backgroundColor: '#E8E8E5' },
   progressBarOn: { backgroundColor: '#141518' },
   progressBarCurrent: { width: 28 },
-  hero: { alignItems: 'center', paddingTop: 6, paddingBottom: 2 },
+  hero: { alignItems: 'center', paddingTop: 10, paddingBottom: 2 },
   issue: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', gap: 6, marginBottom: 8, paddingHorizontal: 8 },
   issueText: { flexShrink: 1, fontSize: 12.5, lineHeight: 17, fontWeight: '500', color: '#D93D42', letterSpacing: -0.1 },
   issueTextWarn: { color: '#B87700' },
@@ -662,29 +683,29 @@ const styles = StyleSheet.create({
   title: { marginTop: 4, fontSize: 19, fontWeight: '700', color: '#141518', letterSpacing: -0.4, textAlign: 'center' },
   subtitle: { marginTop: 4, fontSize: 13, lineHeight: 18, color: '#7A7C76', textAlign: 'center', paddingHorizontal: 12 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20, gap: 16 },
-  content: { paddingTop: 2, paddingBottom: 16 },
-  label: { fontSize: 12.5, fontWeight: '500', color: '#7A7C76', marginBottom: 8, marginTop: 16, marginLeft: 4 },
+  content: { paddingTop: 0, paddingBottom: 16 },
+  label: { fontSize: 13, fontWeight: '600', color: '#6E7076', marginBottom: 8, marginTop: 14, marginLeft: 4, letterSpacing: -0.1 },
   required: { color: '#E5484D' },
   hint: { color: '#8A8B87', fontSize: 12.5, lineHeight: 18, marginBottom: 10 },
-  list: { gap: 6 },
+  list: { gap: 8 },
   option: {
-    minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11,
-    borderRadius: 16, backgroundColor: '#F7F7F5', borderWidth: 1.5, borderColor: 'transparent',
+    minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12,
+    borderRadius: 18, backgroundColor: '#F4F4F6', borderWidth: 1.5, borderColor: 'transparent',
   },
-  optionSelected: { backgroundColor: '#FFFFFF', borderColor: '#141518' },
-  optionText: { fontSize: 14, color: '#141518', fontWeight: '600', letterSpacing: -0.2 },
+  optionSelected: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
+  optionText: { fontSize: 15, color: '#25262B', fontWeight: '600', letterSpacing: -0.2 },
   optionHint: { fontSize: 12, color: '#8A8B87', marginTop: 2, lineHeight: 16 },
   dropdown: { position: 'relative' },
   // Drawn above later fields so the open list floats over them (no elevation: it
   // casts a grey slab on Android; the panel's box-shadow is enough).
   dropdownOpen: { position: 'relative', zIndex: 30 },
   select: {
-    height: 54, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14, paddingRight: 12,
-    borderRadius: 14, backgroundColor: '#F6F6F4', borderWidth: 1, borderColor: 'transparent',
+    height: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 14,
+    borderRadius: 18, backgroundColor: '#F4F4F6', borderWidth: 1, borderColor: 'transparent',
   },
-  selectOpen: { backgroundColor: '#FFFFFF', borderColor: '#141518' },
-  selectTitle: { fontSize: 14.5, fontWeight: '600', color: '#141518', letterSpacing: -0.2 },
-  selectPlaceholder: { color: '#A3A5A0', fontWeight: '500' },
+  selectOpen: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
+  selectTitle: { fontSize: 15, fontWeight: '600', color: '#25262B', letterSpacing: -0.2 },
+  selectPlaceholder: { color: '#9A9BA1', fontWeight: '500' },
   selectSub: { fontSize: 12, color: '#8A8B87', marginTop: 1 },
   chevron: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   chevronOpen: { transform: [{ rotate: '180deg' }] },
@@ -695,7 +716,7 @@ const styles = StyleSheet.create({
   } as object,
   menuBackdrop: { ...StyleSheet.absoluteFill, zIndex: 20 } as object,
   contentWithMenu: { paddingBottom: 300 },
-  head: { marginHorizontal: -20, paddingHorizontal: 20, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'transparent' },
+  head: { marginHorizontal: -20, paddingHorizontal: 20, paddingTop: 36, paddingBottom: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'transparent' },
   headScrolled: { borderBottomColor: '#E6E6E3' },
   pickerHeadPad: {},
   pickerScrim: { backgroundColor: 'rgba(14,15,17,0.32)' },
@@ -706,38 +727,43 @@ const styles = StyleSheet.create({
   pickerHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 6, paddingBottom: 12 },
   pickerTitle: { flex: 1, textAlign: 'center', fontSize: 16, fontWeight: '700', color: '#141518', letterSpacing: -0.3 },
   pickerClose: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#F4F4F2', alignItems: 'center', justifyContent: 'center' },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 42, paddingHorizontal: 12, borderRadius: 12, backgroundColor: '#F4F4F2', marginBottom: 6 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 46, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#F4F4F6', marginBottom: 8 },
   searchInput: { flex: 1, height: '100%', fontSize: 14.5, color: '#141518', outlineStyle: 'none' } as object,
   pickerList: { paddingVertical: 4 },
   pickerEmpty: { textAlign: 'center', color: '#8A8B87', fontSize: 13.5, paddingVertical: 28 },
-  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, paddingVertical: 12, minHeight: 52, borderRadius: 12 },
-  menuRowOn: { backgroundColor: '#F6F6F4' },
-  menuRowPressed: { backgroundColor: '#F5F5F3' },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, minHeight: 54, borderRadius: 16 },
+  menuRowOn: { backgroundColor: '#F1F1F3' },
+  menuRowPressed: { backgroundColor: '#F1F1F3' },
   menuLabel: { fontSize: 15, fontWeight: '500', color: '#141518', letterSpacing: -0.1 },
   menuLabelOn: { fontWeight: '600' },
   menuHint: { fontSize: 12, color: '#8A8B87', marginTop: 2, lineHeight: 16 },
   check: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: '#D4D5D1', alignItems: 'center', justifyContent: 'center' },
-  checkOn: { backgroundColor: '#141518', borderColor: '#141518' },
-  changeApp: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, alignSelf: 'center', marginTop: 12, paddingVertical: 8, paddingHorizontal: 12 },
-  changeAppText: { fontSize: 13, color: '#8A8B87', fontWeight: '600' },
+  checkOn: { backgroundColor: '#25262B', borderColor: '#25262B' },
+  changeApp: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, alignSelf: 'center', marginTop: 14, paddingVertical: 10, paddingHorizontal: 16 },
+  changeAppText: { fontSize: 14, color: '#25262B', fontWeight: '600' },
   row: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 9 },
   note: { fontSize: 12.5, color: '#8A8B87', paddingHorizontal: 4 },
   account: {
-    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 16,
-    backgroundColor: '#F7F7F5', borderWidth: 1.5, borderColor: 'transparent', marginBottom: 6,
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 18,
+    backgroundColor: '#F4F4F6', borderWidth: 1.5, borderColor: 'transparent', marginBottom: 8,
   },
-  accountSelected: { borderColor: '#141518', backgroundColor: '#FFFFFF' },
+  accountSelected: { borderColor: '#25262B', backgroundColor: '#FFFFFF' },
   accountDisabled: { opacity: 0.6 },
-  avatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#141518', alignItems: 'center', justifyContent: 'center' },
+  avatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#25262B', alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   accountName: { color: '#141518', fontSize: 14, fontWeight: '600' },
   accountEmail: { color: '#7A7C76', fontSize: 12.5, marginTop: 1 },
   warning: { color: '#A86510', fontSize: 11.5, fontWeight: '600', marginTop: 3 },
   addAccount: {
-    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 16,
-    borderWidth: 1.5, borderColor: '#E8E8E5', borderStyle: 'dashed',
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 18,
+    borderWidth: 1.5, borderColor: '#E4E4E7', borderStyle: 'dashed',
   },
-  addIcon: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F2F2EF', alignItems: 'center', justifyContent: 'center' },
+  addIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#F1F1F3', alignItems: 'center', justifyContent: 'center' },
+  googleBtn: {
+    height: 52, marginTop: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
+    borderRadius: 26, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DADCE0',
+  },
+  googleBtnText: { fontSize: 15, fontWeight: '600', color: '#25262B', letterSpacing: -0.2 },
   addText: { fontSize: 13.5, fontWeight: '600', color: '#141518' },
   connectDisabled: { opacity: 0.5 },
   message: { color: '#21825B', fontSize: 12, lineHeight: 17, marginTop: 10, marginLeft: 4 },
@@ -748,15 +774,15 @@ const styles = StyleSheet.create({
   retry: { fontSize: 13, fontWeight: '600', color: '#141518' },
   fieldLabel: { fontSize: 13, fontWeight: '600', color: '#141518', marginBottom: 6, marginLeft: 2, letterSpacing: -0.1 },
   input: {
-    minHeight: 46, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: '#141518',
-    backgroundColor: '#FAFAF9', borderWidth: 1, borderColor: '#ECECE9', outlineStyle: 'none',
+    minHeight: 52, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 14, fontSize: 15, color: '#25262B',
+    backgroundColor: '#F4F4F6', borderWidth: 1, borderColor: 'transparent', outlineStyle: 'none',
   } as object,
-  inputFocused: { backgroundColor: '#FFFFFF', borderColor: '#141518' },
-  inputMultiline: { minHeight: 92, textAlignVertical: 'top' },
+  inputFocused: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
+  inputMultiline: { minHeight: 100, borderRadius: 16, textAlignVertical: 'top' },
   choiceWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
-  choice: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#F5F5F3' },
-  choiceSelected: { backgroundColor: '#141518' },
-  choiceText: { fontSize: 13, color: '#3A3C38', fontWeight: '600' },
+  choice: { paddingVertical: 11, paddingHorizontal: 18, borderRadius: 999, backgroundColor: '#F1F1F3' },
+  choiceSelected: { backgroundColor: '#25262B' },
+  choiceText: { fontSize: 14, color: '#25262B', fontWeight: '600' },
   choiceTextSelected: { color: '#FFFFFF' },
   loadChoices: { flexDirection: 'row', alignItems: 'center', gap: 7, alignSelf: 'flex-start', paddingVertical: 7, paddingHorizontal: 4, marginBottom: 8 },
   loadChoicesText: { fontSize: 13, color: '#141518', fontWeight: '600' },
@@ -774,9 +800,9 @@ const styles = StyleSheet.create({
   emptyIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#F5F5F3', alignItems: 'center', justifyContent: 'center' },
   emptyTitle: { marginTop: 10, fontSize: 15, fontWeight: '700', color: '#141518', letterSpacing: -0.3 },
   emptyText: { marginTop: 6, fontSize: 13, lineHeight: 19, color: '#8A8B87', textAlign: 'center' },
-  testCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 16, backgroundColor: '#F7F7F5' },
-  testIcon: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#141518', alignItems: 'center', justifyContent: 'center' },
-  result: { marginTop: 14, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EEEEEB', paddingHorizontal: 16, paddingVertical: 12 },
+  testCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 18, backgroundColor: '#F4F4F6' },
+  testIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#25262B', alignItems: 'center', justifyContent: 'center' },
+  result: { marginTop: 14, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EDEDF0', paddingHorizontal: 18, paddingVertical: 14 },
   resultHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
   statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#21A36B' },
   statusDotWarn: { backgroundColor: '#E0A100' },
@@ -784,11 +810,12 @@ const styles = StyleSheet.create({
   resultRow: { paddingVertical: 9, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E8E8E5' },
   resultKey: { fontSize: 11.5, fontWeight: '600', color: '#8A8B87' },
   resultValue: { fontSize: 13, color: '#141518', marginTop: 2 },
-  footer: { paddingTop: 10 },
-  primaryBtn: { height: 50, borderRadius: 16, backgroundColor: '#141518', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  primaryDisabled: { backgroundColor: '#F0F0EE' },
-  primaryText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
-  primaryTextDisabled: { color: '#A3A5A0' },
-  secondaryBtn: { height: 48, paddingHorizontal: 22, borderRadius: 24, backgroundColor: '#141518', alignItems: 'center', justifyContent: 'center' },
-  secondaryText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
+  footer: { paddingTop: 12 },
+  // Large dark pill, like the reference's main action.
+  primaryBtn: { height: 56, borderRadius: 28, backgroundColor: '#25262B', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  primaryDisabled: { backgroundColor: '#F1F1F3' },
+  primaryText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600', letterSpacing: -0.2 },
+  primaryTextDisabled: { color: '#9A9BA1' },
+  secondaryBtn: { height: 54, paddingHorizontal: 26, borderRadius: 27, backgroundColor: '#F1F1F3', alignItems: 'center', justifyContent: 'center' },
+  secondaryText: { color: '#25262B', fontSize: 15, fontWeight: '600' },
 });

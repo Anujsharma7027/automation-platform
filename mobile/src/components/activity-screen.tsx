@@ -113,7 +113,6 @@ export function ActivityScreen() {
     const performed = Math.min(total, limit);
     const appTotal = APPS.reduce((s, a) => s + a.tasks, 0);
     const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
-    const rangeWord = range === 'week' ? 'week' : range === 'month' ? 'month' : 'year';
 
     return (
         <View onTouchStart={() => dismissTip.current?.()} style={styles.screen}>
@@ -188,10 +187,18 @@ export function ActivityScreen() {
                             <Text style={styles.cardValue}>{((performed * 1.6) / 60).toFixed(1)} hrs</Text>
                         </View>
                     </View>
-                    <View style={styles.note}>
-                        <View style={styles.noteDot} />
-                        <Text style={styles.noteText}>You automated 12% more than last {rangeWord}</Text>
-                    </View>
+                    <Pressable
+                        accessibilityHint="Opens the run history of your workflows"
+                        accessibilityRole="button"
+                        onPress={() => router.push('/history')}
+                        style={({ pressed }) => [styles.historyButton, pressed && styles.pressed]}>
+                        <View style={styles.historyIcon}><IconifyIcon color="#FFFFFF" name="lucide:history" size={18} /></View>
+                        <View style={{ flex: 1 }}>
+                            <Text style={styles.historyTitle}>Workflow history</Text>
+                            <Text style={styles.historySub}>See every run, its data and errors</Text>
+                        </View>
+                        <IconifyIcon color="#8A8A8A" name="lucide:chevron-right" size={18} />
+                    </Pressable>
 
                     <Text style={styles.sectionTitle}>App usage</Text>
                     <View style={styles.list}>
@@ -416,9 +423,10 @@ const styles = StyleSheet.create({
     cardLabel: { ...t, color: '#333333', fontSize: 12 },
     cardValue: { ...t, fontSize: 19, letterSpacing: -0.4 },
     cardSub: { color: '#A0A0A0', fontSize: 13 },
-    note: { alignItems: 'center', flexDirection: 'row', gap: 8, marginTop: 16, paddingLeft: 2 },
-    noteDot: { backgroundColor: ACCENT, borderRadius: 6, height: 11, width: 11 },
-    noteText: { ...t, color: '#444444', fontSize: 12 },
+    historyButton: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 18, flexDirection: 'row', gap: 12, marginTop: 8, padding: 10, paddingRight: 14 },
+    historyIcon: { alignItems: 'center', backgroundColor: INK, borderRadius: 22, height: 44, justifyContent: 'center', width: 44 },
+    historyTitle: { ...t, fontSize: 15, fontWeight: '600' },
+    historySub: { ...t, color: '#8A8A8A', fontSize: 12, marginTop: 2 },
 
     sectionTitle: { ...t, fontSize: 22, letterSpacing: -0.5, marginBottom: 14, marginTop: 34 },
     list: { gap: 8 },

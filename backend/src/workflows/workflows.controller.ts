@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../auth/decorators/current-user/current-user.decorator';
 import type { AuthenticatedRequestUser } from '../auth/decorators/current-user/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth/jwt-auth.guard';
-import { CreateWorkflowDto, ListRunsDto, UpdateWorkflowDto } from './dto/workflow.dto';
+import { CreateWorkflowDto, ListRunsDto, RunHistoryDto, UpdateWorkflowDto } from './dto/workflow.dto';
 import { WorkflowsService } from './workflows.service';
 
 @Controller('workflows')
@@ -14,6 +14,12 @@ export class WorkflowsController {
   @Get()
   list(@CurrentUser() user: AuthenticatedRequestUser) {
     return this.workflows.list(user.userId);
+  }
+
+  /** Run history across all of the user's workflows. Declared before ':id' so it is not read as an id. */
+  @Get('history')
+  history(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: RunHistoryDto) {
+    return this.workflows.history(user.userId, query);
   }
 
   @Post()
@@ -64,6 +70,14 @@ export class WorkflowsController {
   @Get(':id/runs/:runId')
   run(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string, @Param('runId') runId: string) {
     return this.workflows.getRun(user.userId, id, runId);
+  }
+
+  /** Re-runs the actions with this run's trigger data (Zapier's "Replay"). */
+  @Post(':id/runs/:runId/replay')
+  @HttpCode(202)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  replay(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string, @Param('runId') runId: string) {
+    return this.workflows.replayRun(user.userId, id, runId);
   }
 
   @Get(':id/runs/:runId/status')

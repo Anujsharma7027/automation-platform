@@ -378,7 +378,7 @@ function Drawer({
         style={[
           styles.drawer,
           {
-            paddingBottom: insets.bottom,
+            bottom: Math.max(insets.bottom, 8),
             opacity: drawerOpacity,
             transform: [{ translateY }, { translateY: dragY }],
           },
@@ -386,11 +386,11 @@ function Drawer({
         <View {...dragPan.panHandlers}>
           <View style={styles.handle} />
           <View style={styles.drawerHead}>
-            <Pressable accessibilityLabel="Close" onPress={onClose} style={styles.closeBtn}>
-              <IconifyIcon color="#1B1C1E" name="lucide:x" size={20} />
+            <Pressable accessibilityLabel="Close" hitSlop={8} onPress={onClose} style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.7 }]}>
+              <IconifyIcon color="#141518" name="lucide:x" size={18} />
             </Pressable>
             <Text style={styles.drawerTitle}>{title}</Text>
-            <View style={{ width: 36 }} />
+            <View style={{ width: 34 }} />
           </View>
         </View>
         <View style={styles.searchBox}>
@@ -2093,23 +2093,13 @@ const styles = StyleSheet.create({
   editPillText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   drawerLayer: { ...StyleSheet.absoluteFill, zIndex: 100, elevation: 100 } as object,
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: '#0E0F11' } as object,
-drawer: {
-  position: 'absolute',
-  left: 0,
-  right: 0,
-  bottom: 0,
-  height: '82%',
-  borderTopLeftRadius: 30,
-  borderTopRightRadius: 30,
-  paddingHorizontal: 20,
-  backgroundColor: '#FFFFFF',
-  shadowColor: '#101114',
-  shadowOpacity: 0.16,
-  shadowRadius: 36,
-  shadowOffset: { width: 0, height: -10 },
-  elevation: 30,
-  overflow: 'hidden',
-},
+  // Floating card matching the step config drawer: inset, rounded on every corner.
+  drawer: {
+    position: 'absolute', left: 8, right: 8, bottom: 8, height: '72%',
+    borderRadius: 40, borderCurve: 'continuous', paddingHorizontal: 20, paddingBottom: 18,
+    backgroundColor: '#FFFFFF', overflow: 'hidden',
+    boxShadow: '0 12px 40px rgba(16,17,20,0.16)',
+  } as object,
   configDrawer: {
     position: 'absolute', left: 0, right: 0, bottom: 0, height: '88%',
     borderTopLeftRadius: 28, borderTopRightRadius: 28, backgroundColor: '#FFFFFF',
@@ -2168,28 +2158,18 @@ drawer: {
   continueButton: { height: 48, borderRadius: 13, backgroundColor: '#17181A', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   continueDisabled: { backgroundColor: '#BFC1BC' },
   continueText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-handle: {
-  alignSelf: 'center',
-  width: 38,
-  height: 5,
-  borderRadius: 3,
-  backgroundColor: '#D9DAD7',
-  marginTop: 11,
-  marginBottom: 12,
-},
+  handle: { alignSelf: 'center', width: 38, height: 5, borderRadius: 3, backgroundColor: '#E4E4E4', marginTop: 10, marginBottom: 12 },
   drawerHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
-  closeBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  drawerTitle: { fontSize: 17, fontWeight: '700', color: '#1B1C1E', letterSpacing: -0.3 },
+  closeBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#F5F5F3', alignItems: 'center', justifyContent: 'center' },
+  drawerTitle: { fontSize: 17, fontWeight: '700', color: '#141518', letterSpacing: -0.3 },
   searchBox: {
     height: 46,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 14,
-    borderRadius: 23,
-    borderWidth: 1,
-    borderColor: '#E4E4E1',
-    backgroundColor: '#FAFAF9',
+    borderRadius: 14,
+    backgroundColor: '#F4F4F6',
   },
   searchInput: { flex: 1, height: '100%', fontSize: 15, color: '#1B1C1E', outlineStyle: 'none' } as object,
   sectionLabel: {

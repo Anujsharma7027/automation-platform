@@ -8,7 +8,7 @@ import { validateConfiguredInput } from '../engine/core/input';
 import { containsTemplate, referencedStepIds } from '../engine/core/template';
 import { interactive } from '../integrations/http-errors';
 import { StepRunner } from '../integrations/step-runner.service';
-import { CreateWorkflowDto, UpdateWorkflowDto, WorkflowStepDto } from './dto/workflow.dto';
+import { CreateWorkflowDto, RunHistoryDto, UpdateWorkflowDto, WorkflowStepDto } from './dto/workflow.dto';
 import { WorkflowRun } from './schemas/workflow-run.schema';
 import { Workflow, WorkflowDocument, WorkflowStep } from './schemas/workflow.schema';
 import { TriggerScheduler } from './trigger-scheduler.service';
@@ -148,6 +148,69 @@ export class WorkflowsService {
     }).exec();
     if (!run) throw new NotFoundException('Run not found');
     return presentRun(run);
+  }
+
+  /** Runs across every workflow the user owns, newest first, with filters, counts and a cursor. */
+  async history(userId: string, query: RunHistoryDto) {
+    const owner = new Types.ObjectId(userId);
+    const limit = query.limit ?? 25;
+    const workflows = await this.workflows.find({ userId: owner }).select('_id name').lean().exec();
+    const names = new Map(workflows.map((workflow) => [String(workflow._id), workflow.name]));
+
+    const base: Record<string, unknown> = { userId: owner };
+    const needle = query.search?.trim().toLowerCase();
+    if (query.workflowId) base.workflowId = new Types.ObjectId(query.workflowId);
+    else if (needle) {
+      base.workflowId = { $in: workflows.filter((workflow) => workflow.name.toLowerCase().includes(needle)).map((workflow) => workflow._id) };
+    }
+    const range: Record<string, Date> = {};
+    if (query.from) range.$gte = new Date(query.from);
+    if (query.to) range.$lte = new Date(query.to);
+    if (Object.keys(range).length) base.createdAt = range;
+
+    const filter: Record<string, unknown> = { ...base };
+    if (query.status === 'running') filter.status = { $in: ['queued', 'running'] };
+    else if (query.status) filter.status = query.status;
+    if (query.before) filter.createdAt = { ...range, $lt: new Date(query.before) };
+
+    const [rows, grouped] = await Promise.all([
+      this.runs.find(filter).sort({ createdAt: -1 }).limit(limit + 1)
+        .select('-definition -triggerData -steps.input -steps.output').lean().exec(),
+      // Counts ignore the status filter and cursor so the filter chips always show totals.
+      this.runs.aggregate<{ _id: string; count: number; tasks: number }>([
+        { $match: base },
+        { $group: {
+          _id: '$status', count: { $sum: 1 },
+          tasks: { $sum: { $size: { $filter: { input: '$steps', as: 'step', cond: { $eq: ['$$step.status', 'succeeded'] } } } } },
+        } },
+      ]).exec(),
+    ]);
+
+    const page = rows.slice(0, limit);
+    const count = (status: string) => grouped.find((group) => group._id === status)?.count ?? 0;
+    return {
+      runs: page.map((run) => ({ ...presentRun(run), workflowName: names.get(run.workflowId.toString()) ?? 'Deleted workflow' })),
+      nextCursor: rows.length > limit ? page[page.length - 1].createdAt.toISOString() : null,
+      counts: {
+        total: grouped.reduce((sum, group) => sum + group.count, 0),
+        succeeded: count('succeeded'),
+        failed: count('failed'),
+        running: count('queued') + count('running'),
+      },
+      tasks: grouped.reduce((sum, group) => sum + group.tasks, 0),
+    };
+  }
+
+  /** Replays a past run's trigger data through the workflow's current actions. */
+  async replayRun(userId: string, id: string, runId: string) {
+    const workflow = await this.findOwned(userId, id);
+    if (!isValidObjectId(runId)) throw new NotFoundException('Run not found');
+    const source = await this.runs.findOne({ _id: runId, workflowId: workflow._id, userId: workflow.userId }).select('triggerData').lean().exec();
+    if (!source) throw new NotFoundException('Run not found');
+    const trigger = requireTrigger(workflow);
+    await this.validateForActivation(userId, trigger, workflow.steps);
+    const run = await this.engine.createRun(workflow, { id: `replay:${randomUUID()}`, data: source.triggerData ?? {} }, true);
+    return run ? presentRun(run) : null;
   }
 
   /** Lightweight status used by clients waiting for a manual run to finish. */
