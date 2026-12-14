@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Animated, BackHandler, Easing, Keyboard, PanResponder, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, Share } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
@@ -14,12 +14,14 @@ import { Fonts } from '@/constants/theme';
 type Icon = `${string}:${string}`;
 type Paper = 'white' | 'yellow' | 'red';
 type Scope = 'personal' | 'team' | 'shared';
-type Folder = { id: string; name: string; count: number; owner: string; ownerColor: string; apps: Icon[]; papers: Paper[]; scope: Scope };
+type Folder = { id: string; name: string; count: number; owner: string; ownerColor: string; apps: Icon[]; papers: Paper[]; scope: Scope; pinned?: boolean };
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
 const MUTED = '#8A8A8A';
 const NATIVE = Platform.OS !== 'web';
+// Android paints the selection with this color as-is, so keep it a soft tint instead of solid ink.
+const SELECTION = Platform.OS === 'android' ? 'rgba(47,107,234,0.26)' : INK;
 const SCOPES: { key: Scope | 'all'; label: string; hint: string; icon: Icon }[] = [
   { key: 'all', label: 'All folders', hint: 'Everything you can access', icon: 'lucide:layout-grid' },
   { key: 'personal', label: 'Personal', hint: 'Folders you created', icon: 'lucide:user' },
@@ -36,6 +38,10 @@ const FOLDERS: Folder[] = [
   { id: 'dev', name: 'Engineering', count: 7, scope: 'team', owner: 'Acme Inc.', ownerColor: '#2F54C8', apps: ['logos:github-icon', 'logos:webhooks'], papers: ['white'] },
   { id: 'ai', name: 'AI Content', count: 3, scope: 'shared', owner: 'Daniel R.', ownerColor: '#8A8A8A', apps: ['logos:openai-icon'], papers: ['yellow'] },
 ];
+
+// Unique ids for folders made on device (Date.now alone can repeat within the same millisecond).
+let idSeq = 0;
+const uid = () => `f-${Date.now().toString(36)}-${(idSeq++).toString(36)}`;
 
 export function WorkflowsScreen() {
   const insets = useSafeAreaInsets();
@@ -59,22 +65,128 @@ export function WorkflowsScreen() {
 
   const [all, setAll] = useState<Folder[]>(FOLDERS);
   const [scope, setScope] = useState<Scope | 'all'>('all');
-  const [sheet, setSheet] = useState<'create' | 'filter' | null>(null);
+  const [sheet, setSheet] = useState<'create' | 'filter' | 'actions' | 'rename' | 'delete' | 'info' | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const selecting = selected.size > 0;
+  const toggle = (id: string) => setSelected((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  const clearSelection = () => setSelected(new Set());
+  useEffect(() => {
+    if (!selecting) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setSelected(new Set()); return true; });
+    return () => sub.remove();
+  }, [selecting]);
+  const topPad = Math.max(insets.top, 16);
+  const barH = topPad + 54;
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE });
+  const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
+  const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
+  const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
   const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
   const q = search.trim().toLowerCase();
   const scoped = scope === 'all' ? all : all.filter((f) => f.scope === scope);
-  const folders = q ? scoped.filter((f) => f.name.toLowerCase().includes(q) || f.owner.toLowerCase().includes(q)) : scoped;
+  const countLabel = `${scoped.length} ${scoped.length === 1 ? 'folder' : 'folders'}`;
+  const folders = (q ? scoped.filter((f) => f.name.toLowerCase().includes(q) || f.owner.toLowerCase().includes(q)) : scoped)
+    .slice().sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+  const picked = all.filter((f) => selected.has(f.id));
+  const allSelected = folders.length > 0 && folders.every((f) => selected.has(f.id));
+  const title = selecting ? `${selected.size} selected` : 'Workflows';
+  const setPinned = (ids: Set<string>, pinned: boolean) => setAll((prev) => prev.map((f) => (ids.has(f.id) ? { ...f, pinned } : f)));
+  const duplicate = (ids: Set<string>) => setAll((prev) => {
+    const names = new Set(prev.map((f) => f.name.toLowerCase()));
+    const copies = prev.filter((f) => ids.has(f.id)).map((f, i) => {
+      let name = `${f.name} copy`; let n = 2;
+      while (names.has(name.toLowerCase())) name = `${f.name} copy ${n++}`;
+      names.add(name.toLowerCase());
+      return { ...f, id: uid(), name, pinned: false, scope: 'personal' as Scope, owner: 'Personal', ownerColor: MUTED };
+    });
+    return [...copies, ...prev];
+  });
+  const share = (list: Folder[]) => { void Share.share({ message: list.map((f) => `${f.name} (${f.count} workflows)`).join('\n') }).catch(() => undefined); };
+  const allPinned = picked.length > 0 && picked.every((f) => f.pinned);
+  const menuItems: MenuItem[] = picked.length === 1 ? [
+    { label: 'View info', icon: 'lucide:info', onPress: () => setSheet('info') },
+    { label: 'Rename', icon: 'lucide:pencil', onPress: () => setSheet('rename') },
+    { label: picked[0].pinned ? 'Unpin' : 'Pin to top', icon: picked[0].pinned ? 'lucide:pin-off' : 'lucide:pin', onPress: () => { setPinned(selected, !picked[0].pinned); clearSelection(); } },
+    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => { duplicate(selected); clearSelection(); } },
+    { label: 'Share', icon: 'lucide:share', onPress: () => share(picked) },
+    { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setSheet('delete') },
+  ] : [
+    { label: allPinned ? 'Unpin all' : 'Pin to top', icon: allPinned ? 'lucide:pin-off' : 'lucide:pin', onPress: () => { setPinned(selected, !allPinned); clearSelection(); } },
+    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => { duplicate(selected); clearSelection(); } },
+    { label: 'Share', icon: 'lucide:share', onPress: () => share(picked) },
+    { label: `Delete ${picked.length} folders`, icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setSheet('delete') },
+  ];
   const cardW = (Math.min(width, 1244) - 32 - 14) / 2;
 
   return (
     <View onTouchStart={blurSearch} style={styles.screen}>
       <BlurTargetView ref={blurTarget} style={styles.screen}>
-        <ScrollView contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 10) + BOTTOM_NAV_SPACE + 8, paddingTop: Math.max(insets.top, 16) }}
-          keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" onScrollBeginDrag={blurSearch} showsVerticalScrollIndicator={false}>
+        <Animated.ScrollView contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 10) + BOTTOM_NAV_SPACE + 8, paddingTop: Math.max(insets.top, 16) }}
+          keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" onScroll={onScroll} onScrollBeginDrag={blurSearch} scrollEventThrottle={16} showsVerticalScrollIndicator={false}>
           <View style={styles.content}>
             <View style={styles.header}>
-              <Text accessibilityRole="header" style={styles.title}>Workflows</Text>
-              <View style={styles.headerActions}>
+              <Animated.Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { opacity: bigFade }]}>{title}</Animated.Text>
+            </View>
+
+            <Pressable onPress={() => searchRef.current?.focus()} onPressIn={() => setFocused(true)}
+              onTouchStart={() => { touchInSearch.current = true; setFocused(true); }} style={[styles.search, focused && styles.searchFocused]}>
+              <IconifyIcon color={focused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
+              <TextInput accessibilityLabel="Search folders" autoCorrect={false} onBlur={() => setFocused(false)} onChangeText={setSearch} onFocus={() => setFocused(true)}
+                placeholder="Search folders" placeholderTextColor="#9A9A9A" ref={searchRef} returnKeyType="search" cursorColor={INK} selectionColor={SELECTION} style={styles.searchInput} value={search} />
+              {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
+                <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
+              </Pressable> : null}
+            </Pressable>
+
+            {folders.length ? <View style={styles.grid}>
+              {folders.map((f) => <FolderCard folder={f} key={f.id} onLongPress={() => { blurSearch(); toggle(f.id); }}
+                onPress={() => { if (selecting) toggle(f.id); }} selected={selected.has(f.id)} selecting={selecting} width={cardW} />)}
+            </View> : <View style={styles.empty}>
+              <Text style={styles.emptyTitle}>No folders found</Text>
+              <Text style={styles.emptyText}>{q ? 'Try another name or owner.' : 'Nothing here yet for this filter.'}</Text>
+              {scope !== 'all' ? <Pressable onPress={() => setScope('all')} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
+                <Text style={styles.emptyBtnText}>Show all folders</Text>
+              </Pressable> : null}
+            </View>}
+          </View>
+        </Animated.ScrollView>
+      </BlurTargetView>
+
+      {/* Pinned top bar: frosted backdrop + compact title fade in once the large title scrolls away. */}
+      <View pointerEvents="box-none" style={[styles.topBar, { height: barH }]}>
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: barFade }]}>
+          <BlurView blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined} blurTarget={Platform.OS === 'android' ? blurTarget : undefined}
+            intensity={Platform.OS === 'ios' ? 30 : 24} style={StyleSheet.absoluteFill} tint="light" />
+          <Svg height="100%" preserveAspectRatio="none" style={StyleSheet.absoluteFill} viewBox="0 0 1 1" width="100%">
+            <Defs>
+              <LinearGradient id="topbar-fade" x1="0" x2="0" y1="0" y2="1">
+                <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.94} />
+                <Stop offset="0.75" stopColor="#FFFFFF" stopOpacity={0.8} />
+                <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0.35} />
+              </LinearGradient>
+            </Defs>
+            <Rect fill="url(#topbar-fade)" height={1} width={1} />
+          </Svg>
+        </Animated.View>
+        <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
+          <Animated.View pointerEvents="none" style={{ opacity: barFade, transform: [{ translateY: barTitleY }] }}>
+            <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
+            <Text numberOfLines={1} style={styles.barSub}>{selecting ? `of ${folders.length} folders` : countLabel}</Text>
+          </Animated.View>
+              {selecting ? <View style={styles.headerActions}>
+                <Pressable accessibilityLabel={`Delete ${selected.size} selected`} accessibilityRole="button" onPress={() => setSheet('delete')} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+                  <IconifyIcon color="#D93D42" name="lucide:trash-2" size={17} />
+                </Pressable>
+                <Pressable accessibilityLabel={allSelected ? 'Deselect all' : 'Select all'} accessibilityRole="button"
+                  onPress={() => (allSelected ? clearSelection() : setSelected(new Set(folders.map((f) => f.id))))}
+                  style={({ pressed }) => [styles.circle, allSelected && styles.circleOn, pressed && styles.pressed]}>
+                  <IconifyIcon color={INK} name="lucide:check-check" size={18} />
+                </Pressable>
+                <Pressable accessibilityLabel="More actions" accessibilityRole="button" onPress={() => setSheet('actions')} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+                  <IconifyIcon color={INK} name="lucide:ellipsis" size={18} />
+                </Pressable>
+              </View> : <View style={styles.headerActions}>
                 <Pressable accessibilityLabel="New folder" accessibilityRole="button" onPress={() => setSheet('create')} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
                   <IconifyIcon color={INK} name="lucide:folder-plus" size={17} />
                 </Pressable>
@@ -88,34 +200,20 @@ export function WorkflowsScreen() {
                     ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatar} />
                     : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
                 </Pressable>
-              </View>
-            </View>
-
-            <Pressable onPress={() => searchRef.current?.focus()} onPressIn={() => setFocused(true)}
-              onTouchStart={() => { touchInSearch.current = true; setFocused(true); }} style={[styles.search, focused && styles.searchFocused]}>
-              <IconifyIcon color={focused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
-              <TextInput accessibilityLabel="Search folders" autoCorrect={false} onBlur={() => setFocused(false)} onChangeText={setSearch} onFocus={() => setFocused(true)}
-                placeholder="Search folders" placeholderTextColor="#9A9A9A" ref={searchRef} returnKeyType="search" selectionColor={INK} style={styles.searchInput} value={search} />
-              {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
-                <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
-              </Pressable> : null}
-            </Pressable>
-
-            {folders.length ? <View style={styles.grid}>
-              {folders.map((f) => <FolderCard folder={f} key={f.id} width={cardW} />)}
-            </View> : <View style={styles.empty}>
-              <Text style={styles.emptyTitle}>No folders found</Text>
-              <Text style={styles.emptyText}>{q ? 'Try another name or owner.' : 'Nothing here yet for this filter.'}</Text>
-              {scope !== 'all' ? <Pressable onPress={() => setScope('all')} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
-                <Text style={styles.emptyBtnText}>Show all folders</Text>
-              </Pressable> : null}
-            </View>}
-          </View>
-        </ScrollView>
-      </BlurTargetView>
+              </View>}
+        </View>
+      </View>
       <BottomNav blurTarget={blurTarget} initial="workflows" />
+      {sheet === 'actions' && picked.length ? <ActionMenu items={menuItems} onClose={() => setSheet(null)} /> : null}
+      {sheet === 'rename' && picked.length === 1 ? <CreateFolderModal action="Rename" existing={all.filter((f) => f.id !== picked[0].id).map((f) => f.name)} initial={picked[0].name}
+        onClose={() => setSheet(null)} onCreate={(name) => { setAll((prev) => prev.map((f) => (f.id === picked[0].id ? { ...f, name } : f))); clearSelection(); }} title="Rename folder" /> : null}
+      {sheet === 'delete' && picked.length ? <ConfirmModal action="Delete" onClose={() => setSheet(null)}
+        onConfirm={() => { setAll((prev) => prev.filter((f) => !selected.has(f.id))); clearSelection(); }}
+        message={picked.length === 1 ? `“${picked[0].name}” and its ${picked[0].count} workflows will be removed. This can’t be undone.` : `${picked.length} folders and all their workflows will be removed. This can’t be undone.`}
+        title={picked.length === 1 ? 'Delete folder?' : `Delete ${picked.length} folders?`} /> : null}
+      {sheet === 'info' && picked.length === 1 ? <InfoDrawer folder={picked[0]} onClose={() => setSheet(null)} onRename={() => setSheet('rename')} onShare={() => share(picked)} /> : null}
       {sheet === 'create' ? <CreateFolderModal existing={all.map((f) => f.name)} onClose={() => setSheet(null)} onCreate={(name) => {
-        setAll((prev) => [{ id: `f-${Date.now()}`, name, count: 0, owner: 'Personal', ownerColor: MUTED, apps: [], papers: ['white'], scope: 'personal' }, ...prev]);
+        setAll((prev) => [{ id: uid(), name, count: 0, owner: 'Personal', ownerColor: MUTED, apps: [], papers: ['white'], scope: 'personal' }, ...prev]);
         if (scope !== 'all' && scope !== 'personal') setScope('all');
         setSearch('');
       }} /> : null}
@@ -124,11 +222,13 @@ export function WorkflowsScreen() {
   );
 }
 
-function CreateFolderModal({ existing, onCreate, onClose }: { existing: string[]; onCreate: (name: string) => void; onClose: () => void }) {
+function CreateFolderModal({ existing, onCreate, onClose, title = 'New folder', action = 'Create', initial = '' }: {
+  existing: string[]; onCreate: (name: string) => void; onClose: () => void; title?: string; action?: string; initial?: string;
+}) {
   const anim = useRef(new Animated.Value(0)).current;
   // Snapshot names on open so the folder we just created never counts as a duplicate while closing.
   const [names] = useState(() => existing.map((n) => n.toLowerCase()));
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initial);
   const [focused, setFocused] = useState(true);
   const closing = useRef(false);
   useEffect(() => {
@@ -142,18 +242,18 @@ function CreateFolderModal({ existing, onCreate, onClose }: { existing: string[]
   };
   const trimmed = name.trim().replace(/\s+/g, ' ');
   const taken = names.includes(trimmed.toLowerCase());
-  const valid = trimmed.length > 0 && !taken;
+  const valid = trimmed.length > 0 && !taken && trimmed !== initial;
   const submit = () => { if (!valid || closing.current) return; onCreate(trimmed); close(); };
   return <Modal animationType="none" onRequestClose={close} statusBarTranslucent transparent visible>
     <Animated.View style={[styles.scrim, { opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.38] }) }]} />
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalWrap}>
       <Pressable accessibilityLabel="Close" onPress={close} style={StyleSheet.absoluteFill} />
       <Animated.View accessibilityViewIsModal style={[styles.modal, { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }]}>
-        <Text accessibilityRole="header" style={styles.modalTitle}>New folder</Text>
+        <Text accessibilityRole="header" style={styles.modalTitle}>{title}</Text>
         <View style={[styles.nameField, focused && styles.nameFieldOn, taken && styles.nameFieldError]}>
           <IconifyIcon color={focused ? INK : '#9A9A9A'} name="lucide:folder" size={18} />
-          <TextInput accessibilityLabel="Folder name" autoFocus maxLength={40} onBlur={() => setFocused(false)} onChangeText={setName} onFocus={() => setFocused(true)}
-            onSubmitEditing={submit} placeholder="Folder name" placeholderTextColor="#9A9A9A" returnKeyType="done" selectionColor={INK} style={styles.nameInput} value={name} />
+          <TextInput accessibilityLabel="Folder name" autoFocus maxLength={40} selectTextOnFocus={!!initial} onBlur={() => setFocused(false)} onChangeText={setName} onFocus={() => setFocused(true)}
+            onSubmitEditing={submit} placeholder="Folder name" placeholderTextColor="#9A9A9A" returnKeyType="done" cursorColor={INK} selectionColor={SELECTION} style={styles.nameInput} value={name} />
         </View>
         {taken ? <Text style={styles.fieldError}>A folder with this name already exists.</Text> : null}
         <View style={styles.modalActions}>
@@ -162,11 +262,189 @@ function CreateFolderModal({ existing, onCreate, onClose }: { existing: string[]
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: !valid }} disabled={!valid} onPress={submit}
             style={({ pressed }) => [styles.createBtn, !valid && styles.createOff, pressed && styles.pressed]}>
-            <Text style={[styles.createLabel, !valid && { color: '#9A9A9F' }]}>Create</Text>
+            <Text style={[styles.createLabel, !valid && { color: '#9A9A9F' }]}>{action}</Text>
           </Pressable>
         </View>
       </Animated.View>
     </KeyboardAvoidingView>
+  </Modal>;
+}
+
+type MenuItem = { label: string; icon: Icon; onPress: () => void; destructive?: boolean; divider?: boolean };
+
+function useModalAnim() {
+  const anim = useRef(new Animated.Value(0)).current;
+  const closing = useRef(false);
+  useEffect(() => {
+    Animated.spring(anim, { toValue: 1, damping: 22, stiffness: 300, mass: 0.8, useNativeDriver: NATIVE }).start();
+  }, [anim]);
+  const close = (done: () => void) => {
+    if (closing.current) return;
+    closing.current = true;
+    Animated.timing(anim, { toValue: 0, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: NATIVE }).start(done);
+  };
+  return { anim, close };
+}
+
+function CenterModal({ anim, onDismiss, children }: { anim: Animated.Value; onDismiss: () => void; children: React.ReactNode }) {
+  return <Modal animationType="none" onRequestClose={onDismiss} statusBarTranslucent transparent visible>
+    <Animated.View style={[styles.scrim, { opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.38] }) }]} />
+    <View style={styles.modalWrap}>
+      <Pressable accessibilityLabel="Close" onPress={onDismiss} style={StyleSheet.absoluteFill} />
+      <Animated.View accessibilityViewIsModal style={[styles.modal, { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }]}>
+        {children}
+      </Animated.View>
+    </View>
+  </Modal>;
+}
+
+/** Same small centred confirmation dialog as the workflow canvas. */
+function ConfirmModal({ title, message, action, onConfirm, onClose }: { title: string; message: string; action: string; onConfirm: () => void; onClose: () => void }) {
+  const anim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(anim, { toValue: 1, duration: 200, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start();
+  }, [anim]);
+  const leaveThen = (fn: () => void) =>
+    Animated.timing(anim, { toValue: 0, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: NATIVE }).start(() => fn());
+  const actions = [
+    { label: 'Cancel', onPress: onClose, danger: false },
+    { label: action, onPress: () => { onConfirm(); onClose(); }, danger: true },
+  ];
+  return <Modal animationType="none" onRequestClose={() => leaveThen(onClose)} statusBarTranslucent transparent visible>
+    <View style={styles.dialogLayer}>
+      <Animated.View style={[StyleSheet.absoluteFill, styles.dialogScrim, { opacity: anim }]}>
+        <Pressable accessibilityLabel="Dismiss" onPress={() => leaveThen(onClose)} style={{ flex: 1 }} />
+      </Animated.View>
+      <Animated.View accessibilityRole="alert"
+        style={[styles.dialog, { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }] }]}>
+        <View style={styles.dialogBody}>
+          <Text style={styles.dialogTitle}>{title}</Text>
+          <Text style={styles.dialogMessage}>{message}</Text>
+        </View>
+        <View style={styles.dialogActions}>
+          {actions.map((a, i) => <Pressable key={a.label} onPress={() => leaveThen(a.onPress)}
+            style={({ pressed }) => [styles.dialogBtn, i > 0 && styles.dialogBtnDivider, pressed && styles.dialogBtnPressed]}>
+            <Text numberOfLines={1} style={[styles.dialogBtnText, a.danger && styles.dialogBtnTextStrong, a.danger && styles.dialogBtnTextDanger]}>{a.label}</Text>
+          </Pressable>)}
+        </View>
+      </Animated.View>
+    </View>
+  </Modal>;
+}
+
+const SCOPE_LABEL: Record<Scope, string> = { personal: 'Personal', team: 'Team', shared: 'Shared with you' };
+
+const FOLDER_META: Record<string, { created: string; updated: string; active: number }> = {
+  marketing: { created: 'Mar 4, 2026', updated: 'Today, 9:42 AM', active: 3 },
+  social: { created: 'Jan 18, 2026', updated: 'Yesterday', active: 9 },
+  sales: { created: 'Feb 2, 2026', updated: 'Sep 12, 2026', active: 4 },
+  ops: { created: 'Apr 21, 2026', updated: 'Sep 9, 2026', active: 1 },
+  dev: { created: 'Nov 30, 2025', updated: 'Sep 14, 2026', active: 5 },
+  ai: { created: 'Jun 7, 2026', updated: 'Sep 15, 2026', active: 2 },
+};
+
+/** Bottom drawer with a folder's details: artwork, name and a quiet list of facts. */
+function InfoDrawer({ folder, onClose, onRename, onShare }: { folder: Folder; onClose: () => void; onRename: () => void; onShare: () => void }) {
+  const insets = useSafeAreaInsets();
+  const { width: screenW, height: screenH } = useWindowDimensions();
+  const anim = useRef(new Animated.Value(0)).current;
+  const drag = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.spring(anim, { toValue: 1, damping: 22, stiffness: 220, mass: 0.9, useNativeDriver: NATIVE }).start();
+  }, [anim]);
+  const close = (then?: () => void) =>
+    Animated.timing(anim, { toValue: 0, duration: 200, easing: Easing.in(Easing.cubic), useNativeDriver: NATIVE }).start(() => { onClose(); then?.(); });
+  // Same drag-to-dismiss handle as the History drawers.
+  const pan = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: (_, g) => g.dy > 4,
+    onPanResponderMove: (_, g) => drag.setValue(Math.max(0, g.dy)),
+    onPanResponderRelease: (_, g) => {
+      if (g.dy > 110 || g.vy > 0.8) Animated.timing(drag, { toValue: 900, duration: 200, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start(onClose);
+      else Animated.spring(drag, { toValue: 0, damping: 20, stiffness: 300, useNativeDriver: NATIVE }).start();
+    },
+  })).current;
+  const meta = FOLDER_META[folder.id] ?? { created: 'Today', updated: 'Just now', active: 0 };
+  const rows: { icon: Icon; label: string; value: string; sub?: string; chevron?: boolean }[] = [
+    { icon: 'ph:user-circle-fill', label: 'Owner', value: folder.owner, sub: folder.scope === 'personal' ? 'Only you' : folder.scope === 'team' ? 'Acme workspace' : 'Shared with you' },
+    { icon: 'ph:lock-simple-fill', label: 'Access', value: SCOPE_LABEL[folder.scope] },
+    { icon: 'ph:tree-structure-fill', label: 'Workflows', value: `${folder.count} total`, sub: `${meta.active} active` },
+    { icon: 'ph:calendar-blank-fill', label: 'Created', value: meta.created },
+    { icon: 'ph:clock-fill', label: 'Last Updated', value: meta.updated },
+    { icon: 'ph:push-pin-fill', label: 'Pinned', value: folder.pinned ? 'Pinned to top' : 'Not pinned', chevron: true },
+  ];
+  const art = Math.min((screenW - 16) * 0.46, 220);
+  const sheetH = Math.min(screenH * 0.74, screenH - insets.top - 40);
+  return <Modal animationType="none" onRequestClose={() => close()} statusBarTranslucent transparent visible>
+    <Animated.View style={[styles.scrim, { opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] }) }]}>
+      <Pressable accessibilityLabel="Close" onPress={() => close()} style={{ flex: 1 }} />
+    </Animated.View>
+    <Animated.View style={[styles.drawer, { bottom: Math.max(insets.bottom, 8), height: sheetH, transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [900, 0] }) }, { translateY: drag }] }]}>
+      <View {...pan.panHandlers} accessibilityHint="Drag down to close" style={styles.grabberZone}><View style={styles.grabber} /></View>
+      <View style={styles.infoTop}>
+        <Pressable accessibilityLabel="Share folder" hitSlop={8} onPress={() => close(onShare)} style={({ pressed }) => [styles.infoRound, pressed && styles.pressed]}>
+          <IconifyIcon color={INK} name="lucide:share" size={17} />
+        </Pressable>
+        <View style={{ height: art * 1.11, width: art }}>
+          <FolderArt id={`info-${folder.id}`} papers={folder.papers} width={art} />
+          <Text numberOfLines={1} style={[styles.owner, { color: folder.ownerColor, maxWidth: art - 70 }]}>{folder.owner}</Text>
+          <View style={styles.logos}>
+            {folder.apps.slice(0, 2).map((icon, i) => <IconifyIcon key={`${icon}-${i}`} name={icon} size={22} />)}
+          </View>
+        </View>
+        <Pressable accessibilityLabel="Close" hitSlop={8} onPress={() => close()} style={({ pressed }) => [styles.infoRound, pressed && styles.pressed]}>
+          <IconifyIcon color={INK} name="lucide:x" size={18} />
+        </Pressable>
+      </View>
+
+      <Pressable accessibilityHint="Rename folder" accessibilityRole="button" onPress={() => close(onRename)} style={styles.infoNameRow}>
+        <Text accessibilityRole="header" numberOfLines={1} style={styles.infoName}>{folder.name}</Text>
+        <IconifyIcon color="#A3A3A8" name="lucide:square-pen" size={19} />
+      </Pressable>
+
+      <View style={styles.infoRows}>
+        {rows.map((r, i) => <View key={r.label} style={[styles.infoRow, { flex: 1 }, i < rows.length - 1 && styles.infoRowBorder]}>
+          <View style={styles.infoLeft}>
+            <IconifyIcon color="#A9A9AE" name={r.icon} size={17} />
+            <Text numberOfLines={1} style={styles.infoLabel}>{r.label}</Text>
+          </View>
+          <View style={styles.infoRight}>
+            <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
+              <Text numberOfLines={1} style={styles.infoValue}>{r.value}</Text>
+              {r.sub ? <Text numberOfLines={1} style={styles.infoSubValue}>{r.sub}</Text> : null}
+            </View>
+            {r.chevron ? <IconifyIcon color="#9A9A9F" name="lucide:chevron-right" size={15} /> : null}
+          </View>
+        </View>)}
+      </View>
+    </Animated.View>
+  </Modal>;
+}
+
+/** Selection actions, in the same frosted dropdown style as the filter menu. */
+function ActionMenu({ items, onClose }: { items: MenuItem[]; onClose: () => void }) {
+  const insets = useSafeAreaInsets();
+  const anim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.spring(anim, { damping: 20, mass: 0.7, stiffness: 320, toValue: 1, useNativeDriver: NATIVE }).start();
+  }, [anim]);
+  const close = (then?: () => void) =>
+    Animated.timing(anim, { duration: 120, easing: Easing.in(Easing.quad), toValue: 0, useNativeDriver: NATIVE }).start(() => { onClose(); then?.(); });
+  return <Modal animationType="none" onRequestClose={() => close()} transparent visible>
+    <Pressable accessibilityLabel="Close menu" onPress={() => close()} style={StyleSheet.absoluteFill} />
+    <Animated.View style={[styles.menu, { top: Math.max(insets.top, 16) + 52, opacity: anim, transform: [
+      { translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [-10, 0] }) },
+      { scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }) },
+    ] }]}>
+      {Platform.OS === 'ios' ? <BlurView intensity={40} style={StyleSheet.absoluteFill} tint="light" /> : null}
+      {items.map((o) => <View key={o.label}>
+        {o.divider ? <View style={styles.menuDivider} /> : null}
+        <Pressable accessibilityRole="menuitem" onPress={() => close(o.onPress)} style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}>
+          <IconifyIcon color={o.destructive ? '#D93D42' : '#141518'} name={o.icon} size={19} />
+          <Text style={[styles.menuText, o.destructive && { color: '#D93D42' }]}>{o.label}</Text>
+        </Pressable>
+      </View>)}
+    </Animated.View>
   </Modal>;
 }
 
@@ -265,19 +543,26 @@ function FolderArt({ id, papers, width }: { id: string; papers: Paper[]; width: 
   );
 }
 
-function FolderCard({ folder, width }: { folder: Folder; width: number }) {
+function FolderCard({ folder, width, selecting, selected, onPress, onLongPress }: {
+  folder: Folder; width: number; selecting: boolean; selected: boolean; onPress: () => void; onLongPress: () => void;
+}) {
   return (
-    <Pressable accessibilityLabel={`${folder.name}, ${folder.count} workflows, owned by ${folder.owner}`} accessibilityRole="button"
-      style={({ pressed }) => [{ width }, pressed && { transform: [{ scale: 0.97 }] }]}>
+    <Pressable accessibilityHint={selecting ? undefined : 'Long press to select'} accessibilityLabel={`${folder.name}, ${folder.count} workflows, owned by ${folder.owner}`}
+      accessibilityRole={selecting ? 'checkbox' : 'button'} accessibilityState={selecting ? { checked: selected } : undefined}
+      delayLongPress={320} onLongPress={onLongPress} onPress={onPress} style={{ width }}>
       <View style={{ height: width * 1.11, width }}>
         <FolderArt id={folder.id} papers={folder.papers} width={width} />
         <Text ellipsizeMode="tail" numberOfLines={1}
           style={[styles.owner, { color: folder.ownerColor, maxWidth: width - 14 - 15 - 12 - Math.min(folder.apps.length, 2) * 30 }]}>{folder.owner}</Text>
         <View style={styles.logos}>
-          {folder.apps.slice(0, 2).map((icon) => <IconifyIcon key={icon} name={icon} size={22} />)}
+          {folder.apps.slice(0, 2).map((icon, i) => <IconifyIcon key={`${icon}-${i}`} name={icon} size={22} />)}
         </View>
+        {selecting ? <View pointerEvents="none" style={[styles.check, { top: width * 0.35 + 10 }, selected && styles.checkOn]}>
+          {selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={14} /> : null}
+        </View> : null}
       </View>
       <View style={styles.label}>
+        {folder.pinned ? <IconifyIcon color={MUTED} name="lucide:pin" size={13} /> : null}
         <Text numberOfLines={1} style={styles.name}>{folder.name}</Text>
         <View style={styles.count}><Text style={styles.countText}>{folder.count}</Text></View>
       </View>
@@ -291,6 +576,9 @@ const styles = StyleSheet.create({
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   title: { ...t, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
+  topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
+  barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
+  barSub: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
   avatar: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
@@ -324,6 +612,51 @@ const styles = StyleSheet.create({
     transformOrigin: 'top right',
     ...Platform.select({ web: { backdropFilter: 'blur(12px)' }, default: {} }),
   } as object,
+  menuDivider: { backgroundColor: 'rgba(20,21,24,0.07)', height: StyleSheet.hairlineWidth, marginHorizontal: 14, marginVertical: 4 },
+  dialogLayer: { alignItems: 'center', flex: 1, justifyContent: 'center', paddingHorizontal: 28 },
+  dialogScrim: { backgroundColor: 'rgba(14,15,17,0.28)' },
+  dialog: {
+    backgroundColor: '#FFFFFF', borderRadius: 14, overflow: 'hidden', width: 270,
+    ...Platform.select({
+      android: { elevation: 14 },
+      web: { boxShadow: '0 16px 40px rgba(20,22,26,0.14)' },
+      default: { shadowColor: '#14161A', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.14, shadowRadius: 24 },
+    }),
+  } as object,
+  dialogBody: { alignItems: 'center', paddingBottom: 16, paddingHorizontal: 18, paddingTop: 18 },
+  dialogTitle: { color: '#141518', fontFamily: Fonts.sans, fontSize: 15, fontWeight: '600', letterSpacing: -0.4, textAlign: 'center' },
+  dialogMessage: { color: '#7A7C78', fontFamily: Fonts.sans, fontSize: 12.5, lineHeight: 17, marginTop: 4, textAlign: 'center' },
+  dialogActions: { borderTopColor: '#F0F0EE', borderTopWidth: 1, flexDirection: 'row' },
+  dialogBtn: { alignItems: 'center', flex: 1, height: 44, justifyContent: 'center' },
+  dialogBtnDivider: { borderLeftColor: '#F0F0EE', borderLeftWidth: 1 },
+  dialogBtnPressed: { backgroundColor: '#F6F6F4' },
+  dialogBtnText: { color: '#6B6D68', fontFamily: Fonts.sans, fontSize: 14, fontWeight: '500', letterSpacing: -0.2 },
+  dialogBtnTextStrong: { color: '#141518', fontWeight: '600' },
+  dialogBtnTextDanger: { color: '#D93D42' },
+
+  drawer: {
+    backgroundColor: '#FFFFFF', borderCurve: 'continuous', borderRadius: 40, left: 8, paddingBottom: 22, paddingHorizontal: 20, position: 'absolute', right: 8,
+    boxShadow: '0 12px 40px rgba(16,17,20,0.16)',
+  } as object,
+  grabberZone: { alignItems: 'center', height: 22, justifyContent: 'center', marginHorizontal: -20 },
+  grabber: { backgroundColor: '#E4E4E4', borderRadius: 3, height: 5, width: 38 },
+  infoTop: { alignItems: 'flex-start', flexDirection: 'row', justifyContent: 'space-between' },
+  infoRound: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 17, height: 34, justifyContent: 'center', marginTop: 4, width: 34 },
+  infoNameRow: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 10, marginBottom: 14, marginTop: 14, maxWidth: '90%' },
+  infoName: { ...t, flexShrink: 1, fontSize: 28, fontWeight: '700', letterSpacing: -0.8 },
+  infoRows: { flex: 1, paddingHorizontal: 4 },
+  infoRow: { alignItems: 'center', flexDirection: 'row', gap: 12, justifyContent: 'space-between', maxHeight: 64, minHeight: 50, paddingVertical: 8 },
+  infoRowBorder: { borderBottomColor: '#EDEDEF', borderBottomWidth: StyleSheet.hairlineWidth },
+  infoLeft: { alignItems: 'center', flexDirection: 'row', gap: 12 },
+  infoLabel: { ...t, color: '#9A9A9F', fontSize: 15 },
+  infoRight: { alignItems: 'center', flexDirection: 'row', flexShrink: 1, gap: 6, justifyContent: 'flex-end' },
+  infoValue: { ...t, color: '#1C1C1E', fontSize: 15, fontWeight: '400', letterSpacing: -0.2 },
+  infoSubValue: { ...t, color: '#9A9A9F', fontSize: 13.5, marginTop: 3 },
+  check: {
+    alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.9)', borderColor: '#C9C9CF', borderRadius: 12, borderWidth: 1.5,
+    height: 24, justifyContent: 'center', position: 'absolute', right: 12, width: 24,
+  },
+  checkOn: { backgroundColor: '#2F6BEA', borderColor: '#2F6BEA' },
   menuItem: { alignItems: 'center', borderRadius: 10, flexDirection: 'row', gap: 12, height: 44, marginHorizontal: 6, paddingLeft: 12, paddingRight: 14 },
   menuItemPressed: { backgroundColor: 'rgba(20,21,24,0.04)' },
   menuText: { color: '#141518', flex: 1, fontFamily: Fonts.sans, fontSize: 15, letterSpacing: -0.1 },
