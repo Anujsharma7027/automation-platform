@@ -29,6 +29,7 @@ function Routes() {
           <Stack.Screen name="dashboard" options={{ animation: 'none' }} /><Stack.Screen name="canvas" /><Stack.Screen name="activity" options={{ animation: 'none', contentStyle: { backgroundColor: '#FBFBF9' } }} /><Stack.Screen name="workflows" options={{ animation: 'none', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="settings" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#F3F3F3' } }} />
           <Stack.Screen name="history" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
+          <Stack.Screen name="folder/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
         </Stack.Protected>
       </Stack>
       {loading && !user ? <View style={styles.splash}><ActivityIndicator color="#fff" /></View> : null}

@@ -141,7 +141,10 @@ export function WorkflowsScreen() {
 
             {folders.length ? <View style={styles.grid}>
               {folders.map((f) => <FolderCard folder={f} key={f.id} onLongPress={() => { blurSearch(); toggle(f.id); }}
-                onPress={() => { if (selecting) toggle(f.id); }} selected={selected.has(f.id)} selecting={selecting} width={cardW} />)}
+                onPress={() => {
+                  if (selecting) { toggle(f.id); return; }
+                  router.push({ pathname: '/folder/[id]', params: { id: f.id, name: f.name, owner: f.owner, apps: f.apps.join(','), count: String(f.count) } });
+                }} selected={selected.has(f.id)} selecting={selecting} width={cardW} />)}
             </View> : <View style={styles.empty}>
               <Text style={styles.emptyTitle}>No folders found</Text>
               <Text style={styles.emptyText}>{q ? 'Try another name or owner.' : 'Nothing here yet for this filter.'}</Text>
