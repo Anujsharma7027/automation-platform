@@ -192,12 +192,12 @@ export function ActivityScreen() {
                         accessibilityRole="button"
                         onPress={() => router.push('/history')}
                         style={({ pressed }) => [styles.historyButton, pressed && styles.pressed]}>
-                        <View style={styles.historyIcon}><IconifyIcon color="#FFFFFF" name="lucide:history" size={18} /></View>
+                        <View style={styles.historyIcon}><IconifyIcon color={INK} name="lucide:history" size={19} /></View>
                         <View style={{ flex: 1 }}>
                             <Text style={styles.historyTitle}>Workflow history</Text>
                             <Text style={styles.historySub}>See every run, its data and errors</Text>
                         </View>
-                        <IconifyIcon color="#8A8A8A" name="lucide:chevron-right" size={18} />
+                        <View style={styles.historyArrow}><IconifyIcon color={INK} name="lucide:arrow-up-right" size={15} /></View>
                     </Pressable>
 
                     <Text style={styles.sectionTitle}>App usage</Text>
@@ -423,10 +423,11 @@ const styles = StyleSheet.create({
     cardLabel: { ...t, color: '#333333', fontSize: 12 },
     cardValue: { ...t, fontSize: 19, letterSpacing: -0.4 },
     cardSub: { color: '#A0A0A0', fontSize: 13 },
-    historyButton: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 18, flexDirection: 'row', gap: 12, marginTop: 8, padding: 10, paddingRight: 14 },
-    historyIcon: { alignItems: 'center', backgroundColor: INK, borderRadius: 22, height: 44, justifyContent: 'center', width: 44 },
-    historyTitle: { ...t, fontSize: 15, fontWeight: '600' },
+    historyButton: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 16, flexDirection: 'row', gap: 12, marginTop: 8, paddingHorizontal: 12, paddingVertical: 12 },
+    historyIcon: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 12, height: 40, justifyContent: 'center', width: 40 },
+    historyTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
     historySub: { ...t, color: '#8A8A8A', fontSize: 12, marginTop: 2 },
+    historyArrow: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 15, height: 30, justifyContent: 'center', width: 30 },
 
     sectionTitle: { ...t, fontSize: 22, letterSpacing: -0.5, marginBottom: 14, marginTop: 34 },
     list: { gap: 8 },

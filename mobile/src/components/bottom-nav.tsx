@@ -77,6 +77,7 @@ export function BottomNav({ initial = 'home', blurTarget }: { initial?: Exclude<
                                 setActive(tab.key);
                                 if (tab.key === initial) return;
                                 if (tab.key === 'activity') router.replace('/activity');
+                                else if (tab.key === 'workflows') router.replace('/workflows');
                                 else if (tab.key === 'home') router.replace('/dashboard');
                             }}
                             style={({ pressed }) => [styles.tab, pressed && styles.pressed]}>

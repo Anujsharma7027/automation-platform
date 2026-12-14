@@ -2,7 +2,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 're
 import {
   useWindowDimensions,
   ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, SectionList,
-  StyleSheet, Text, TextInput, View,
+  Keyboard, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
@@ -133,6 +133,19 @@ export function HistoryScreen() {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+  const searchRef = useRef<TextInput>(null);
+  const touchInSearch = useRef(false);
+  // Dismissing the keyboard (back button, swipe, Done) also drops the cursor.
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidHide', () => { searchRef.current?.blur(); setSearchFocused(false); });
+    return () => sub.remove();
+  }, []);
+  // Any touch outside the search field drops focus and resets it to its resting look.
+  const blurSearch = () => {
+    if (touchInSearch.current) { touchInSearch.current = false; return; }
+    if (!searchFocused && !searchRef.current?.isFocused()) return;
+    searchRef.current?.blur(); Keyboard.dismiss(); setSearchFocused(false);
+  };
   const [debounced, setDebounced] = useState('');
   const [page, setPage] = useState<HistoryPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -280,19 +293,21 @@ export function HistoryScreen() {
     </View>
 
     {/* Sits where the Activity page shows its date row. */}
-    <View style={[styles.search, searchFocused && styles.searchFocused]}>
+    <Pressable onPressIn={() => setSearchFocused(true)} onPress={() => searchRef.current?.focus()}
+      onTouchStart={() => { touchInSearch.current = true; setSearchFocused(true); }}
+      style={[styles.search, searchFocused && styles.searchFocused]}>
       <IconifyIcon color={searchFocused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
-      <TextInput accessibilityLabel="Search runs by workflow" autoCorrect={false} onBlur={() => setSearchFocused(false)} onChangeText={setSearch}
+      <TextInput ref={searchRef} accessibilityLabel="Search runs by workflow" autoCorrect={false} onBlur={() => setSearchFocused(false)} onChangeText={setSearch}
         onFocus={() => setSearchFocused(true)} placeholder="Search workflows" placeholderTextColor="#9A9A9A" returnKeyType="search"
         selectionColor={INK} style={styles.searchInput} value={search} />
       {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
         <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
       </Pressable> : null}
-    </View>
+    </Pressable>
   </View>;
 
   return (
-    <View style={styles.screen}>
+    <View onTouchStart={blurSearch} style={styles.screen}>
       <SectionList
         ListEmptyComponent={loading ? <View style={styles.state}><ActivityIndicator color={INK} /></View>
           : error ? <EmptyState action="Try again" icon="lucide:cloud-off" onAction={() => void load('initial')} text={error} title="Couldn’t load history" />
@@ -304,6 +319,7 @@ export function HistoryScreen() {
         keyExtractor={(run) => run.id}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
+        onScrollBeginDrag={blurSearch}
         onEndReached={() => void loadMore()}
         onEndReachedThreshold={0.4}
         refreshControl={<RefreshControl onRefresh={() => void load('refresh')} refreshing={refreshing} tintColor={INK} />}
@@ -475,7 +491,7 @@ function ListRow({ label, hint, dot, icon, selected, onPress, round = false, las
 function FilterSection({ title, action, onAction, children, last = false }: { title: string; action?: ReactNode; onAction?: () => void; children?: ReactNode; last?: boolean }) {
   const body = <>
     <View style={styles.fSectionHead}>
-      <Text style={styles.fSectionTitle}>{title}</Text>
+      <Text accessibilityRole="header" style={styles.fSectionTitle}>{title}</Text>
       {action}
     </View>
     {children}
@@ -858,7 +874,7 @@ const styles = StyleSheet.create({
     alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 24, borderWidth: 1.5,
     flexDirection: 'row', gap: 10, height: 48, marginTop: 12, paddingLeft: 16, paddingRight: 12,
   },
-  searchFocused: { backgroundColor: '#FFFFFF', borderColor: INK },
+  searchFocused: { backgroundColor: '#FFFFFF', borderColor: '#E2E2E6' },
   searchInput: { ...t, flex: 1, fontSize: 15.5, height: '100%', letterSpacing: -0.1, outlineStyle: 'none' } as object,
   searchClear: { alignItems: 'center', backgroundColor: '#B8B8B8', borderRadius: 9, height: 18, justifyContent: 'center', width: 18 },
 
@@ -920,9 +936,9 @@ const styles = StyleSheet.create({
   sheetSearch: { alignItems: 'center', backgroundColor: '#F4F4F6', borderRadius: 14, flexDirection: 'row', gap: 10, height: 44, marginBottom: 10, paddingHorizontal: 14 },
 
   // Filter drawer: hairline-separated sections, tappable pills, "Choose >" links.
-  fSection: { borderBottomColor: '#EEEEEE', borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 14 },
+  fSection: { borderBottomColor: '#EEEEEE', borderBottomWidth: StyleSheet.hairlineWidth, paddingBottom: 16, paddingTop: 18 },
   fSectionHead: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12, minHeight: 22 },
-  fSectionTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  fSectionTitle: { ...t, fontSize: 16.5, fontWeight: '650' as '600', letterSpacing: -0.3 },
   fLink: { alignItems: 'center', flexDirection: 'row', gap: 4 },
   fLinkText: { ...t, fontSize: 13.5, fontWeight: '600' },
   fHint: { ...t, color: MUTED, fontSize: 13.5, marginTop: -4 },
