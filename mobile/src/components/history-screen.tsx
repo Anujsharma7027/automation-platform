@@ -1,11 +1,13 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   useWindowDimensions,
-  ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, SectionList,
+  ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView,
   Keyboard, StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -26,6 +28,8 @@ const MUTED = '#8A8A8A';
 const ACCENT = '#2F6BEA';
 const ACCENT_TINT = '#E6EEFD';
 const NATIVE = Platform.OS !== 'web';
+// Android paints the selection with this color as-is, so keep it a soft tint (same as Workflows).
+const SELECTION = Platform.OS === 'android' ? 'rgba(47,107,234,0.26)' : INK;
 const PAGE_SIZE = 25;
 const POLL_MS = 5000;
 
@@ -127,9 +131,17 @@ const filterCount = (f: Filters) => (f.status ? 1 : 0) + (f.date.key !== 'any' ?
 
 export function HistoryScreen() {
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
   const apps = useAppCatalog();
+  const { user } = useAuth();
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const blurTarget = useRef<View>(null);
+  const topPad = Math.max(insets.top, 16);
+  const barH = topPad + 54;
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE });
+  const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
+  const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
+  const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -160,17 +172,6 @@ export function HistoryScreen() {
   const [toast, setToast] = useState('');
   const request = useRef(0);
   const selecting = selected.size > 0;
-
-  // Selection bar slides up while runs are selected and back down when cleared.
-  const barAnim = useRef(new Animated.Value(0)).current;
-  const [barVisible, setBarVisible] = useState(false);
-  const lastCount = useRef(0);
-  if (selected.size) lastCount.current = selected.size;
-  useEffect(() => {
-    if (selecting) setBarVisible(true);
-    Animated.spring(barAnim, { toValue: selecting ? 1 : 0, damping: 20, stiffness: 260, mass: 0.8, useNativeDriver: NATIVE })
-      .start(({ finished }) => { if (finished && !selecting) setBarVisible(false); });
-  }, [selecting, barAnim]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -266,7 +267,6 @@ export function HistoryScreen() {
   }, [page]);
 
   const selectedRuns = page?.runs.filter((run) => selected.has(run.id)) ?? [];
-  const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
   const active = filterCount(filters);
   const toggleSelect = (run: HistoryRun) => setSelected((prev) => {
     const next = new Set(prev);
@@ -274,22 +274,15 @@ export function HistoryScreen() {
     return next;
   });
 
+  const runs = page?.runs ?? [];
+  const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
+  const allSelected = runs.length > 0 && runs.every((run) => selected.has(run.id));
+  const title = selecting ? `${selected.size} selected` : 'History';
+  const subtitle = selecting ? `of ${runs.length} runs` : `${runs.length}${page?.nextCursor ? '+' : ''} ${runs.length === 1 ? 'run' : 'runs'}`;
+
   const header = <View>
     <View style={styles.header}>
-      <Text accessibilityRole="header" style={styles.title}>History</Text>
-      <View style={styles.headerActions}>
-        <Pressable accessibilityLabel={active ? `Filters, ${active} applied` : 'Filters'} accessibilityRole="button" onPress={() => setFilterOpen(true)}
-          style={({ pressed }) => [styles.circle, active > 0 && styles.circleOn, pressed && styles.pressed]}>
-          <IconifyIcon color={active ? '#FFFFFF' : INK} name="lucide:list-filter" size={18} />
-        </Pressable>
-        {active ? <View pointerEvents="none" style={styles.filterBadge}><Text style={styles.filterBadgeText}>{active}</Text></View> : null}
-        <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')}
-          style={({ pressed }) => [styles.avatarButton, pressed && styles.pressed]}>
-          {user?.avatarUrl && !avatarFailed
-            ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
-            : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
-        </Pressable>
-      </View>
+      <Animated.Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { opacity: bigFade }]}>{title}</Animated.Text>
     </View>
 
     {/* Sits where the Activity page shows its date row. */}
@@ -299,7 +292,7 @@ export function HistoryScreen() {
       <IconifyIcon color={searchFocused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
       <TextInput ref={searchRef} accessibilityLabel="Search runs by workflow" autoCorrect={false} onBlur={() => setSearchFocused(false)} onChangeText={setSearch}
         onFocus={() => setSearchFocused(true)} placeholder="Search workflows" placeholderTextColor="#9A9A9A" returnKeyType="search"
-        selectionColor={INK} style={styles.searchInput} value={search} />
+        cursorColor={INK} selectionColor={SELECTION} style={styles.searchInput} value={search} />
       {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
         <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
       </Pressable> : null}
@@ -308,24 +301,27 @@ export function HistoryScreen() {
 
   return (
     <View onTouchStart={blurSearch} style={styles.screen}>
-      <SectionList
+      <BlurTargetView ref={blurTarget} style={styles.screen}>
+      <Animated.SectionList
         ListEmptyComponent={loading ? <View style={styles.state}><ActivityIndicator color={INK} /></View>
           : error ? <EmptyState action="Try again" icon="lucide:cloud-off" onAction={() => void load('initial')} text={error} title="Couldn’t load history" />
           : active || debounced ? <EmptyState action="Clear filters" icon="lucide:search-x" onAction={() => { setFilters(NO_FILTERS); setSearch(''); }} text="No runs match. Try a wider date range or another workflow." title="No matching runs" />
           : <EmptyState icon="lucide:history" text="Each time one of your workflows runs, it shows up here with its data and result." title="No runs yet" />}
         ListFooterComponent={loadingMore ? <View style={{ paddingVertical: 20 }}><ActivityIndicator color={INK} /></View> : null}
         ListHeaderComponent={header}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 16), paddingBottom: Math.max(insets.bottom, 16) + (selecting ? 96 : 24) }]}
+        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 16), paddingBottom: Math.max(insets.bottom, 16) + 24 }]}
         keyExtractor={(run) => run.id}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
+        onScroll={onScroll}
         onScrollBeginDrag={blurSearch}
+        scrollEventThrottle={16}
         onEndReached={() => void loadMore()}
         onEndReachedThreshold={0.4}
         refreshControl={<RefreshControl onRefresh={() => void load('refresh')} refreshing={refreshing} tintColor={INK} />}
         renderItem={({ item }) => <RunRow apps={apps} run={item}
           onLongPress={() => toggleSelect(item)} onPress={() => (selecting ? toggleSelect(item) : setOpenRun(item))}
-          selected={selected.has(item.id)} />}
+          selected={selected.has(item.id)} selecting={selecting} />}
         renderSectionHeader={({ section }) => <View style={styles.sectionHead}>
           <Text style={styles.sectionTitle}>{section.title}</Text>
           <Text style={styles.sectionCount}>{section.data.length}</Text>
@@ -334,20 +330,54 @@ export function HistoryScreen() {
         showsVerticalScrollIndicator={false}
         stickySectionHeadersEnabled={false}
       />
+      </BlurTargetView>
 
-      {barVisible ? <Animated.View style={[styles.selectBar, { bottom: Math.max(insets.bottom, 12), opacity: barAnim,
-        transform: [{ translateY: barAnim.interpolate({ inputRange: [0, 1], outputRange: [90, 0] }) }] }]}>
-        <Pressable accessibilityLabel="Cancel selection" hitSlop={8} onPress={() => setSelected(new Set())} style={styles.selectCancel}>
-          <IconifyIcon color="#FFFFFF" name="lucide:x" size={18} />
-        </Pressable>
-        <Text style={styles.selectText}>{lastCount.current} selected</Text>
-        <Pressable accessibilityRole="button" disabled={replaying || !selecting} onPress={() => void replay(selectedRuns)} style={({ pressed }) => [styles.selectAction, pressed && styles.pressed]}>
-          {replaying ? <ActivityIndicator color={INK} size="small" /> : <IconifyIcon color={INK} name="lucide:rotate-ccw" size={15} />}
-          <Text style={styles.selectActionText}>Replay</Text>
-        </Pressable>
-      </Animated.View> : null}
+      {/* Pinned top bar: frosted backdrop + compact title fade in once the large title scrolls away. */}
+      <View pointerEvents="box-none" style={[styles.topBar, { height: barH }]}>
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: barFade }]}>
+          <BlurView blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined} blurTarget={Platform.OS === 'android' ? blurTarget : undefined}
+            intensity={Platform.OS === 'ios' ? 30 : 24} style={StyleSheet.absoluteFill} tint="light" />
+          <Svg height="100%" preserveAspectRatio="none" style={StyleSheet.absoluteFill} viewBox="0 0 1 1" width="100%">
+            <Defs>
+              <LinearGradient id="topbar-fade" x1="0" x2="0" y1="0" y2="1">
+                <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.94} />
+                <Stop offset="0.75" stopColor="#FFFFFF" stopOpacity={0.8} />
+                <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0.35} />
+              </LinearGradient>
+            </Defs>
+            <Rect fill="url(#topbar-fade)" height={1} width={1} />
+          </Svg>
+        </Animated.View>
+        <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
+          <Animated.View pointerEvents="none" style={{ opacity: barFade, transform: [{ translateY: barTitleY }] }}>
+            <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
+            <Text numberOfLines={1} style={styles.barSub}>{subtitle}</Text>
+          </Animated.View>
+          {selecting ? <View style={styles.headerActions}>
+            <Pressable accessibilityLabel={`Replay ${selected.size} selected`} accessibilityRole="button" onPress={() => { if (!replaying) void replay(selectedRuns); }} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+              {replaying ? <ActivityIndicator color={INK} size="small" /> : <IconifyIcon color={INK} name="lucide:rotate-ccw" size={17} />}
+            </Pressable>
+            <Pressable accessibilityLabel={allSelected ? 'Deselect all' : 'Select all'} accessibilityRole="button" onPress={() => setSelected(allSelected ? new Set() : new Set(runs.map((run) => run.id)))} style={({ pressed }) => [styles.circle, allSelected && styles.circleOn, pressed && styles.pressed]}>
+              <IconifyIcon color={INK} name="lucide:check-check" size={18} />
+            </Pressable>
+            <Pressable accessibilityLabel="Cancel selection" accessibilityRole="button" onPress={() => setSelected(new Set())} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+              <IconifyIcon color={INK} name="lucide:x" size={18} />
+            </Pressable>
+          </View> : <View style={styles.headerActions}>
+            <Pressable accessibilityLabel={active ? `Filters, ${active} applied` : 'Filters'} accessibilityRole="button" onPress={() => setFilterOpen(true)} style={({ pressed }) => [styles.circle, active > 0 && styles.circleOn, pressed && styles.pressed]}>
+              <IconifyIcon color={INK} name="lucide:list-filter" size={18} />
+              {active ? <View pointerEvents="none" style={styles.filterDot} /> : null}
+            </Pressable>
+            <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')} style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}>
+              {user?.avatarUrl && !avatarFailed
+                ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatar} />
+                : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
+            </Pressable>
+          </View>}
+        </View>
+      </View>
 
-      {toast ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 12) + (selecting ? 76 : 8) }]}>
+      {toast ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 12) + 8 }]}>
         <Text style={styles.toastText}>{toast}</Text>
       </View> : null}
 
@@ -365,42 +395,40 @@ function StatusBadge({ run }: { run: WorkflowRun }) {
   </View>;
 }
 
-function RunRow({ run, apps, onPress, onLongPress, selected }: {
-  run: HistoryRun; apps: Record<string, { icon: Icon }>; onPress: () => void; onLongPress: () => void; selected: boolean;
+/** Two-app stack, same as the folder page zap cards. */
+function IconStack({ icons, size = 38 }: { icons: Icon[]; size?: number }) {
+  return <View style={styles.iconStack}>
+    {icons.slice(0, 2).map((icon, i) => <View key={`${icon}-${i}`} style={[styles.appIcon, { borderRadius: size / 2, height: size, width: size }, i > 0 && { marginLeft: -9 }]}>
+      <IconifyIcon color={icon === 'lucide:zap' ? MUTED : undefined} name={icon} size={Math.round(size * 0.5)} />
+    </View>)}
+  </View>;
+}
+
+function RunRow({ run, apps, onPress, onLongPress, selected, selecting }: {
+  run: HistoryRun; apps: Record<string, { icon: Icon; name: string }>; onPress: () => void; onLongPress: () => void; selected: boolean; selecting: boolean;
 }) {
   const state = runState(run);
   const tone = STATUS[state];
-  const firstApp = run.steps[0]?.app;
-  const done = run.steps.filter((step) => step.status === 'succeeded').length;
-  // The app icon flips to a check when the run is selected.
-  const flip = useRef(new Animated.Value(selected ? 1 : 0)).current;
-  useEffect(() => {
-    Animated.spring(flip, { toValue: selected ? 1 : 0, damping: 16, stiffness: 320, mass: 0.6, useNativeDriver: NATIVE }).start();
-  }, [selected, flip]);
-  const iconStyle = { opacity: flip.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }), transform: [{ scale: flip.interpolate({ inputRange: [0, 1], outputRange: [1, 0.5] }) }] };
-  const checkStyle = { opacity: flip, transform: [{ scale: flip.interpolate({ inputRange: [0, 1], outputRange: [0.5, 1] }) }] };
-
-  return <Pressable accessibilityHint={selected ? 'Tap to deselect' : 'Opens run details. Long press to select.'} accessibilityLabel={`${run.workflowName}, ${tone.label}`}
-    accessibilityRole="button" accessibilityState={{ selected }} delayLongPress={260} onLongPress={onLongPress} onPress={onPress}
-    style={({ pressed }) => [styles.row, selected && styles.rowSelected, pressed && !selected && styles.rowPressed]}>
-    <View style={styles.rowIcon}>
-      <Animated.View style={[styles.rowIconInner, iconStyle]}>
-        <IconifyIcon color={firstApp && apps[firstApp] ? undefined : MUTED} name={(firstApp && apps[firstApp]?.icon) || 'lucide:zap'} size={20} />
-      </Animated.View>
-      <Animated.View style={[styles.rowIconInner, styles.rowCheck, checkStyle]}>
-        <IconifyIcon color="#FFFFFF" name="lucide:check" size={20} />
-      </Animated.View>
-      <Animated.View style={[styles.rowStatus, { backgroundColor: tone.color }, iconStyle]}>
-        {state === 'running' ? <View style={styles.rowStatusPulse} /> : <IconifyIcon color="#FFFFFF" name={tone.icon} size={9} />}
-      </Animated.View>
+  // Apps the run touched, in step order (trigger first), without repeats.
+  const keys = [...new Set(run.steps.map((step) => step.app).filter(Boolean))];
+  const icons = keys.map((key) => apps[key]?.icon).filter(Boolean) as Icon[];
+  const names = keys.map((key) => apps[key]?.name ?? prettyOperation(key));
+  const appLabel = names.length > 2 ? `${names.slice(0, 2).join(' → ')} +${names.length - 2}` : names.join(' → ');
+  return <Pressable accessibilityHint={selecting ? undefined : 'Opens run details. Long press to select.'} accessibilityLabel={`${run.workflowName}, ${tone.label}${names.length ? `, ${names.join(', ')}` : ''}`}
+    accessibilityRole={selecting ? 'checkbox' : 'button'} accessibilityState={selecting ? { checked: selected } : undefined}
+    delayLongPress={320} onLongPress={onLongPress} onPress={onPress}
+    style={({ pressed }) => [styles.card, selected && styles.cardOn, pressed && !selected && styles.cardPressed]}>
+    <IconStack icons={icons.length ? icons : ['lucide:zap']} />
+    <View style={styles.cardCopy}>
+      <Text numberOfLines={1} style={styles.cardName}>{run.workflowName}</Text>
+      <View style={styles.cardMetaRow}>
+        {state === 'running' ? <View style={styles.runDot} /> : <View style={[styles.statusDot, { backgroundColor: tone.color }]} />}
+        <Text style={[styles.cardStatus, { color: tone.color }]}>{state === 'running' ? 'Running' : tone.label}</Text>
+        <Text numberOfLines={1} style={styles.cardMeta}> · {time(run.createdAt)}{appLabel ? ` · ${appLabel}` : ''}{run.manual ? ' · Manual' : ''}</Text>
+      </View>
+      {run.error ? <Text numberOfLines={1} style={styles.cardError}>{run.error}</Text> : null}
     </View>
-    <View style={{ flex: 1, minWidth: 0 }}>
-      <Text numberOfLines={1} style={styles.rowTitle}>{run.workflowName}</Text>
-      {run.error
-        ? <Text numberOfLines={1} style={styles.rowError}>{run.error}</Text>
-        : <Text numberOfLines={1} style={styles.rowMeta}>{state === 'running' ? 'Running…' : `${done} of ${run.steps.length} ${run.steps.length === 1 ? 'step' : 'steps'}`}{run.manual ? ' · Manual' : ''}</Text>}
-    </View>
-    <Text style={styles.rowTime}>{time(run.createdAt)}</Text>
+    {selecting ? <View style={[styles.check, selected && styles.checkOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={14} /> : null}</View> : null}
   </Pressable>;
 }
 
@@ -850,24 +878,20 @@ const t = { color: INK, fontFamily: Fonts.sans } as const;
 const styles = StyleSheet.create({
   screen: { backgroundColor: '#FFFFFF', flex: 1 },
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
-  pressed: { opacity: 0.6 },
-  hidden: { display: 'none' },
-
-  // Header mirrors the Activity page: large title left, profile right.
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   title: { ...t, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
+  topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
+  barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
+  barSub: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
-  circleOn: { backgroundColor: INK, borderColor: INK },
-  filterBadge: {
-    alignItems: 'center', backgroundColor: '#FF5A1F', borderColor: '#FFFFFF', borderRadius: 9, borderWidth: 2, height: 18, justifyContent: 'center',
-    left: 22, minWidth: 18, paddingHorizontal: 3, position: 'absolute', top: -5,
-  },
-  filterBadgeText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 10, fontWeight: '700' },
-  avatarButton: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
-  avatarImage: { borderRadius: 17, height: 34, width: 34 },
+  circleOn: { backgroundColor: SURFACE, borderColor: SURFACE },
+  filterDot: { backgroundColor: '#2F6BEA', borderColor: '#FFFFFF', borderRadius: 5, borderWidth: 2, height: 10, position: 'absolute', right: -1, top: -1, width: 10 },
+  avatar: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
   avatarFallback: { alignItems: 'center', backgroundColor: '#1D1D1F', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
   avatarText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 12, fontWeight: '700' },
+  pressed: { opacity: 0.6 },
+  hidden: { display: 'none' },
 
   // Same offset as the Activity page's date row (8px under the header, plus its item padding).
   search: {
@@ -878,21 +902,25 @@ const styles = StyleSheet.create({
   searchInput: { ...t, flex: 1, fontSize: 15.5, height: '100%', letterSpacing: -0.1, outlineStyle: 'none' } as object,
   searchClear: { alignItems: 'center', backgroundColor: '#B8B8B8', borderRadius: 9, height: 18, justifyContent: 'center', width: 18 },
 
-  sectionHead: { alignItems: 'baseline', flexDirection: 'row', gap: 8, marginBottom: 10, marginTop: 26, paddingHorizontal: 2 },
-  sectionTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
-  sectionCount: { ...t, color: '#A0A0A0', fontSize: 13 },
-  row: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EFEFEF', borderRadius: 20, borderWidth: 1, flexDirection: 'row', gap: 12, marginBottom: 8, padding: 12, paddingRight: 16 },
-  rowPressed: { backgroundColor: '#FAFAFA' },
-  rowSelected: { backgroundColor: '#FAFAFA', borderColor: '#D6D6D6' },
-  rowIcon: { height: 44, width: 44 },
-  rowIconInner: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 22, height: 44, justifyContent: 'center', left: 0, position: 'absolute', top: 0, width: 44 },
-  rowCheck: { backgroundColor: ACCENT },
-  rowStatus: { alignItems: 'center', borderColor: '#FFFFFF', borderRadius: 9, borderWidth: 2, bottom: -2, height: 18, justifyContent: 'center', position: 'absolute', right: -2, width: 18 },
-  rowStatusPulse: { backgroundColor: '#FFFFFF', borderRadius: 2, height: 4, width: 4 },
-  rowTitle: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
-  rowMeta: { ...t, color: MUTED, fontSize: 12.5, marginTop: 3 },
-  rowError: { ...t, color: '#D93D42', fontSize: 12.5, marginTop: 3 },
-  rowTime: { ...t, color: MUTED, fontSize: 12.5 },
+  sectionHead: { alignItems: 'center', flexDirection: 'row', gap: 6, marginBottom: 10, marginTop: 24, paddingHorizontal: 2 },
+  sectionTitle: { ...t, fontSize: 14.5, fontWeight: '600', letterSpacing: -0.25 },
+  sectionCount: { ...t, backgroundColor: '#EDEDEF', borderRadius: 6, color: '#3A3A3C', fontSize: 11.5, fontWeight: '600', minWidth: 22, overflow: 'hidden', paddingHorizontal: 6, paddingVertical: 2, textAlign: 'center' },
+  // Run cards mirror the folder page zap cards.
+  card: { alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 20, borderWidth: 1.5, flexDirection: 'row', gap: 12, marginBottom: 8, minHeight: 72, paddingLeft: 12, paddingRight: 12, paddingVertical: 12 },
+  cardPressed: { backgroundColor: '#EFEFF1' },
+  cardOn: { backgroundColor: '#EEF3FE', borderColor: '#CBDBFB' },
+  iconStack: { alignItems: 'center', flexDirection: 'row' },
+  appIcon: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: SURFACE, borderWidth: 2, justifyContent: 'center' },
+  cardCopy: { flex: 1, minWidth: 0 },
+  cardName: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  cardMetaRow: { alignItems: 'center', flexDirection: 'row', marginTop: 5 },
+  cardMeta: { ...t, color: MUTED, flexShrink: 1, fontSize: 12 },
+  cardStatus: { fontFamily: Fonts.sans, fontSize: 12, fontWeight: '600' },
+  cardError: { ...t, color: '#D93D42', fontSize: 12, marginTop: 3 },
+  statusDot: { borderRadius: 3, height: 6, marginRight: 6, width: 6 },
+  runDot: { backgroundColor: '#E0A100', borderColor: '#FFF1CC', borderRadius: 5, borderWidth: 2, height: 10, marginRight: 5, width: 10 },
+  check: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#C9C9CF', borderRadius: 12, borderWidth: 1.5, height: 24, justifyContent: 'center', width: 24 },
+  checkOn: { backgroundColor: ACCENT, borderColor: ACCENT },
   checkbox: { alignItems: 'center', borderColor: '#CFCFD4', borderRadius: 7, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
   checkboxOn: { backgroundColor: ACCENT, borderColor: ACCENT },
   radio: { alignItems: 'center', borderColor: '#CFCFD4', borderRadius: 11, borderWidth: 1.5, height: 22, justifyContent: 'center', width: 22 },
@@ -908,14 +936,6 @@ const styles = StyleSheet.create({
   stateBtn: { backgroundColor: INK, borderRadius: 22, height: 44, justifyContent: 'center', marginTop: 16, paddingHorizontal: 22 },
   stateBtnText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 14, fontWeight: '600' },
 
-  selectBar: {
-    alignItems: 'center', backgroundColor: INK, borderRadius: 30, flexDirection: 'row', gap: 10, height: 60, left: 16, paddingLeft: 10, paddingRight: 8, position: 'absolute', right: 16,
-    boxShadow: '0 10px 30px rgba(0,0,0,0.22)',
-  } as object,
-  selectCancel: { alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 20, height: 40, justifyContent: 'center', width: 40 },
-  selectText: { color: '#FFFFFF', flex: 1, fontFamily: Fonts.sans, fontSize: 15, fontWeight: '600' },
-  selectAction: { alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 22, flexDirection: 'row', gap: 6, height: 44, paddingHorizontal: 18 },
-  selectActionText: { ...t, fontSize: 14, fontWeight: '600' },
   toast: { alignSelf: 'center', backgroundColor: '#2A2B2F', borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, position: 'absolute' },
   toastText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 13, fontWeight: '500' },
 

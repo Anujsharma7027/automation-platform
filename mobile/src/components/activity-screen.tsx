@@ -3,6 +3,7 @@ import { Animated, BackHandler, Easing, Modal, Platform, Pressable, ScrollView, 
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/auth/auth-context';
@@ -17,6 +18,7 @@ const INK = '#111111';
 const ACCENT = '#FF5A1F';
 const BAR = '#DEDEDE';
 const SURFACE = '#F5F5F5';
+const MUTED = '#8A8A8A';
 const HEADER_HEIGHT = 56; // same as the home header
 const CHART_HEIGHT = 120;
 const TASK_LIMIT = 1000;
@@ -69,11 +71,19 @@ function buildBars(range: Range, period: number) {
 }
 
 export function ActivityScreen() {
-    const { user } = useAuth();
     const insets = useSafeAreaInsets();
     const blurTarget = useRef<ComponentRef<typeof View>>(null);
     const today = useMemo(() => new Date(), []);
+    const { user } = useAuth();
     const [avatarFailed, setAvatarFailed] = useState(false);
+    const title = 'Activity';
+    const topPad = Math.max(insets.top, 16);
+    const barH = topPad + 54;
+    const scrollY = useRef(new Animated.Value(0)).current;
+    const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE });
+    const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
+    const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
+    const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
     const [range, setRange] = useState<Range>('week');
     const [filterOpen, setFilterOpen] = useState(false);
     // Phone back returns to Home (Activity replaces Home in the stack, so there's nothing to pop).
@@ -111,38 +121,20 @@ export function ActivityScreen() {
     const total = bars.reduce((s, b) => s + b.value, 0);
     const limit = range === 'week' ? TASK_LIMIT : range === 'month' ? TASK_LIMIT * 4 : TASK_LIMIT * 52;
     const performed = Math.min(total, limit);
-    const appTotal = APPS.reduce((s, a) => s + a.tasks, 0);
     const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
+    const appTotal = APPS.reduce((s, a) => s + a.tasks, 0);
 
     return (
         <View onTouchStart={() => dismissTip.current?.()} style={styles.screen}>
             <BlurTargetView ref={blurTarget} style={styles.screen}>
-            <ScrollView
+            <Animated.ScrollView
+                onScroll={onScroll}
+                scrollEventThrottle={16}
                 contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 10) + BOTTOM_NAV_SPACE - 2, paddingTop: Math.max(insets.top, 16) }}
                 showsVerticalScrollIndicator={false}>
                 <View style={styles.content}>
                     <View style={styles.header}>
-                        <Text accessibilityRole="header" style={styles.title}>Activity</Text>
-                        <View style={styles.headerActions}>
-                            <Pressable
-                                accessibilityLabel="Filter range"
-                                accessibilityRole="button"
-                                onPress={() => setFilterOpen(true)}
-                                style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
-                                <IconifyIcon color={INK} name="lucide:list-filter" size={18} />
-                            </Pressable>
-                            <Pressable
-                                accessibilityLabel="Open settings"
-                                accessibilityRole="button"
-                                onPress={() => router.push('/settings')}
-                                style={({ pressed }) => [styles.avatarButton, pressed && styles.pressed]}>
-                                {user?.avatarUrl && !avatarFailed ? (
-                                    <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
-                                ) : (
-                                    <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>
-                                )}
-                            </Pressable>
-                        </View>
+                        <Animated.Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { opacity: bigFade }]}>{title}</Animated.Text>
                     </View>
                 </View>
 
@@ -217,8 +209,42 @@ export function ActivityScreen() {
                         })}
                     </View>
                 </View>
-            </ScrollView>
+            </Animated.ScrollView>
             </BlurTargetView>
+
+      {/* Pinned top bar: frosted backdrop + compact title fade in once the large title scrolls away. */}
+      <View pointerEvents="box-none" style={[styles.topBar, { height: barH }]}>
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: barFade }]}>
+          <BlurView blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined} blurTarget={Platform.OS === 'android' ? blurTarget : undefined}
+            intensity={Platform.OS === 'ios' ? 30 : 24} style={StyleSheet.absoluteFill} tint="light" />
+          <Svg height="100%" preserveAspectRatio="none" style={StyleSheet.absoluteFill} viewBox="0 0 1 1" width="100%">
+            <Defs>
+              <LinearGradient id="topbar-fade" x1="0" x2="0" y1="0" y2="1">
+                <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.94} />
+                <Stop offset="0.75" stopColor="#FFFFFF" stopOpacity={0.8} />
+                <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0.35} />
+              </LinearGradient>
+            </Defs>
+            <Rect fill="url(#topbar-fade)" height={1} width={1} />
+          </Svg>
+        </Animated.View>
+        <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
+          <Animated.View pointerEvents="none" style={{ opacity: barFade, transform: [{ translateY: barTitleY }] }}>
+            <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
+            <Text numberOfLines={1} style={styles.barSub}>{`${total.toLocaleString()} tasks this ${range}`}</Text>
+          </Animated.View>
+          <View style={styles.headerActions}>
+            <Pressable accessibilityLabel="Filter range" accessibilityRole="button" onPress={() => setFilterOpen(true)} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+              <IconifyIcon color={INK} name="lucide:list-filter" size={18} />
+            </Pressable>
+            <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')} style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}>
+              {user?.avatarUrl && !avatarFailed
+                ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatar} />
+                : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
+            </Pressable>
+          </View>
+        </View>
+      </View>
 
             {filterOpen ? <FilterMenu onClose={() => setFilterOpen(false)} onSelect={setRange} range={range} /> : null}
             <BottomNav blurTarget={blurTarget} initial="activity" />
@@ -382,15 +408,16 @@ const t = { color: INK, fontFamily: Fonts.sans } as const;
 const styles = StyleSheet.create({
     screen: { backgroundColor: '#FFFFFF', flex: 1 },
     content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
-    header: { alignItems: 'center', flexDirection: 'row', height: HEADER_HEIGHT, justifyContent: 'space-between' },
+    header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
     title: { ...t, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
+    topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
+    barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
+    barSub: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
     headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
-    circle: {
-        alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1,
-        height: 34, justifyContent: 'center', overflow: 'hidden', width: 34,
-    },
-    avatarButton: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
-    avatarImage: { borderRadius: 17, height: 34, width: 34 },
+    circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
+    circleOn: { backgroundColor: SURFACE, borderColor: SURFACE },
+    filterDot: { backgroundColor: '#2F6BEA', borderColor: '#FFFFFF', borderRadius: 5, borderWidth: 2, height: 10, position: 'absolute', right: -1, top: -1, width: 10 },
+    avatar: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
     avatarFallback: { alignItems: 'center', backgroundColor: '#1D1D1F', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
     avatarText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 12, fontWeight: '700' },
     pressed: { opacity: 0.6 },
