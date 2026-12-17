@@ -17,7 +17,7 @@ function Routes() {
   const signedIn = Boolean(user);
   return (
     <View style={styles.root}>
-      <Stack screenOptions={{ animation: 'fade', contentStyle: { backgroundColor: '#FFFFFF' }, headerShown: false }}>
+      <Stack screenOptions={{ animation: 'fade', animationDuration: 220, contentStyle: { backgroundColor: '#FFFFFF' }, headerShown: false }}>
         <Stack.Screen name="index" />
         <Stack.Screen name="gmail" />
         <Stack.Protected guard={!signedIn}>
@@ -27,9 +27,9 @@ function Routes() {
         {/* While restoring, keep private routes reachable so a reload on /dashboard is not bounced away. */}
         <Stack.Protected guard={signedIn || loading}>
           <Stack.Screen name="dashboard" options={{ animation: 'none' }} /><Stack.Screen name="canvas" /><Stack.Screen name="activity" options={{ animation: 'none', contentStyle: { backgroundColor: '#FBFBF9' } }} /><Stack.Screen name="workflows" options={{ animation: 'none', contentStyle: { backgroundColor: '#FFFFFF' } }} />
-          <Stack.Screen name="settings" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#F3F3F3' } }} />
-          <Stack.Screen name="history" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
-          <Stack.Screen name="folder/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
+          <Stack.Screen name="settings" options={{ contentStyle: { backgroundColor: '#F3F3F3' } }} />
+          <Stack.Screen name="history" options={{ contentStyle: { backgroundColor: '#FFFFFF' } }} />
+          <Stack.Screen name="folder/[id]" options={{ contentStyle: { backgroundColor: '#FFFFFF' } }} />
         </Stack.Protected>
       </Stack>
       {loading && !user ? <View style={styles.splash}><ActivityIndicator color="#111111" /></View> : null}

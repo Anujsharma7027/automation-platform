@@ -69,6 +69,6 @@ export function SignInHero() {
 }
 
 const styles = StyleSheet.create({
-  area: { flex: 1, justifyContent: 'center', paddingVertical: 16 },
+  area: { width: '100%', justifyContent: 'center', paddingVertical: 16 },
   frame: { aspectRatio: 1.62, backgroundColor: '#F5F5F5', borderRadius: 24, overflow: 'hidden', width: '100%' },
 });

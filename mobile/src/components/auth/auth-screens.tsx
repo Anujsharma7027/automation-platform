@@ -4,7 +4,6 @@ import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ComponentRef, ReactNode, useEffect, useRef, useState } from 'react';
 import {
-  Animated,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,6 +13,7 @@ import {
   TextInput,
   TextInputProps,
   TurboModuleRegistry,
+  useWindowDimensions,
   View,
   type TurboModule,
 } from 'react-native';
@@ -42,15 +42,6 @@ type AuthFrameProps = {
 
 function AuthFrame({ children, footer, onBack, subtitle, title }: AuthFrameProps) {
   const insets = useSafeAreaInsets();
-  const [opacity] = useState(() => new Animated.Value(0));
-  const [offset] = useState(() => new Animated.Value(12));
-
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(opacity, { duration: 360, toValue: 1, useNativeDriver: true }),
-      Animated.spring(offset, { damping: 19, stiffness: 140, toValue: 0, useNativeDriver: true }),
-    ]).start();
-  }, [offset, opacity]);
 
   const back = onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/')));
 
@@ -78,13 +69,13 @@ function AuthFrame({ children, footer, onBack, subtitle, title }: AuthFrameProps
             <View style={styles.backButtonSpacer} />
           </View>
 
-          <Animated.View style={{ opacity, transform: [{ translateY: offset }] }}>
+          <View>
             <Text style={styles.title}>{title}</Text>
             {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
             {children ? <View style={styles.content}>{children}</View> : null}
-          </Animated.View>
+          </View>
           {footer ? (
-            <Animated.View style={[styles.footer, { opacity, transform: [{ translateY: offset }] }]}>{footer}</Animated.View>
+            <View style={styles.footer}>{footer}</View>
           ) : null}
         </View>
       </ScrollView>
@@ -449,30 +440,27 @@ export function SignInScreen() {
 
 /** Welcome / sign-in: brand, splash video, and sign-in options. */
 function SignInMethods({ onEmail }: { onEmail: () => void }) {
+  const { width } = useWindowDimensions();
+  const wide = width >= 900;
   const insets = useSafeAreaInsets();
-  const [opacity] = useState(() => new Animated.Value(0));
-  const [rise] = useState(() => new Animated.Value(14));
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(opacity, { duration: 520, toValue: 1, useNativeDriver: Platform.OS !== 'web' }),
-      Animated.spring(rise, { damping: 18, stiffness: 120, toValue: 0, useNativeDriver: Platform.OS !== 'web' }),
-    ]).start();
-  }, [opacity, rise]);
   return (
     <ScrollView
       contentContainerStyle={[styles.scroll, { paddingTop: Math.max(insets.top, 16) + 8, paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
       style={styles.screen}>
-      <View style={styles.frame}>
-        <View style={styles.methodsBrandRow}>
-          <Image contentFit="contain" source={require('@/assets/taskvyn.icon/black.svg')} style={styles.methodsLogo} />
-          <Text style={styles.methodsBrand}>Taskvyn</Text>
+      <View style={wide ? styles.desktopLayout : styles.mobileLayout}>
+        <View style={wide ? styles.showcase : styles.mobileShowcase}>
+          <View style={styles.methodsBrandRow}>
+            <Image contentFit="contain" source={require('@/assets/taskvyn.icon/black.svg')} style={styles.methodsLogo} />
+            <Text style={styles.methodsBrand}>Taskvyn</Text>
+          </View>
+          <View style={styles.heroSlot}><SignInHero /></View>
+          {wide && <Text style={styles.showcaseTitle}>All your apps,{'\n'}working together.</Text>}
         </View>
-
-        <SignInHero />
-
-        <Animated.View style={{ opacity, transform: [{ translateY: rise }] }}>
-          <Text style={styles.methodsTitle}>All your apps,{'\n'}working together.</Text>
-          <Text style={styles.methodsSubtitle}>Log in to build and run your workflows.</Text>
+        <View style={wide ? styles.loginPanel : undefined}>
+          <Text accessibilityRole="header" style={[styles.methodsTitle, width < 370 && styles.compactTitle]}>
+            Welcome back
+          </Text>
+          <Text style={styles.methodsSubtitle}>Sign in to your Taskvyn workspace.</Text>
           <Pressable accessibilityRole="button" onPress={onEmail} style={({ pressed }) => [styles.primaryButton, styles.emailButton, pressed && styles.pressed]}>
             <IconifyIcon color="#FFFFFF" name="lucide:mail" size={17} />
             <Text style={styles.primaryButtonText}>Continue with email</Text>
@@ -485,7 +473,7 @@ function SignInMethods({ onEmail }: { onEmail: () => void }) {
             </View>
           </View>
           <AuthSwitch label="New to Taskvyn?" link="Sign up" onPress={() => router.replace('/sign-up')} />
-        </Animated.View>
+        </View>
       </View>
     </ScrollView>
   );
@@ -641,12 +629,20 @@ const t = { color: INK, fontFamily: Fonts.sans } as const;
 const styles = StyleSheet.create({
   screen: { backgroundColor: '#FFFFFF', flex: 1 },
   scroll: { flexGrow: 1 },
-  methodsBrandRow: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 8, height: 44 },
-  methodsLogo: { height: 24, width: 24 },
-  methodsBrand: { ...t, fontSize: 21, fontWeight: '800', letterSpacing: -0.8 },
-  methodsTitle: { ...t, fontSize: 28, fontWeight: '800', letterSpacing: -1, lineHeight: 33, textAlign: 'center' },
-  methodsSubtitle: { ...t, color: MUTED, fontSize: 14.5, marginBottom: 22, marginTop: 8, textAlign: 'center' },
-  emailButton: { gap: 9, marginTop: 0 },
+  desktopLayout: { alignItems: 'center', alignSelf: 'center', flexGrow: 1, flexDirection: 'row', justifyContent: 'space-between', maxWidth: 1240, paddingHorizontal: '6%', width: '100%' },
+  mobileLayout: { alignSelf: 'center', flexGrow: 1, maxWidth: 480, paddingHorizontal: 24, width: '100%' },
+  mobileShowcase: { flexGrow: 1, paddingBottom: 12 },
+  showcase: { alignItems: 'center', width: '51%', paddingVertical: 36 },
+  heroSlot: { width: '100%', flexGrow: 1, justifyContent: 'center', marginVertical: 10 },
+  showcaseTitle: { ...t, fontSize: 42, fontWeight: '700', letterSpacing: -1.8, lineHeight: 47, textAlign: 'center' },
+  loginPanel: { width: '42%', maxWidth: 396 },
+  methodsBrandRow: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 9, height: 44 },
+  methodsLogo: { height: 29, width: 29 },
+  methodsBrand: { ...t, fontSize: 25, fontWeight: '800', letterSpacing: -1 },
+  methodsTitle: { ...t, fontSize: 32, fontWeight: '700', letterSpacing: -1.1, lineHeight: 38, textAlign: 'center' },
+  compactTitle: { fontSize: 29, lineHeight: 34 },
+  methodsSubtitle: { ...t, color: '#63666E', fontSize: 15, lineHeight: 22, marginBottom: 26, marginTop: 6, textAlign: 'center' },
+  emailButton: { backgroundColor: '#17181C', gap: 10, height: 54, marginTop: 0 },
   footer: { marginTop: 'auto', paddingTop: 28 },
   frame: { alignSelf: 'center', flex: 1, maxWidth: 480, paddingHorizontal: 20, width: '100%' },
   topBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 26 },
