@@ -13,11 +13,13 @@ import {
   TextInput,
   TextInputProps,
   TurboModuleRegistry,
+  useWindowDimensions,
   View,
   type TurboModule,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
+import { Fonts } from '@/constants/theme';
 import { authApi } from '@/auth/auth-api';
 import { useIdTokenAuthRequest } from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
@@ -25,8 +27,10 @@ import type * as NativeGoogleAuth from 'react-native-nitro-google-signin';
 
 WebBrowser.maybeCompleteAuthSession();
 
-const ACCENT = '#FFFFFF';
-const INK = '#1D1D1F';
+const INK = '#111111';
+const ACCENT = INK;
+const SURFACE = '#F5F5F5';
+const MUTED = '#8A8A8A';
 
 type AuthFrameProps = {
   children?: ReactNode;
@@ -52,7 +56,6 @@ function AuthFrame({ children, footer, onBack, subtitle, title }: AuthFrameProps
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.screen}>
-      <View pointerEvents="none" style={styles.glow} />
       <ScrollView
         contentContainerStyle={[styles.scroll, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 28 }]}
         keyboardDismissMode="interactive"
@@ -66,10 +69,10 @@ function AuthFrame({ children, footer, onBack, subtitle, title }: AuthFrameProps
               hitSlop={12}
               onPress={back}
               style={({ pressed }) => [styles.backButton, pressed && styles.iconPressed]}>
-              <IconifyIcon color="#FFFFFF" name="lucide:chevron-left" size={18} />
+              <IconifyIcon color={INK} name="lucide:chevron-left" size={18} />
             </Pressable>
             <View style={styles.brandRow}>
-              <Image contentFit="contain" source={require('@/assets/taskvyn.icon/white.svg')} style={styles.brandLogo} />
+              <Image contentFit="contain" source={require('@/assets/taskvyn.icon/black.svg')} style={styles.brandLogo} />
               <Text style={styles.brandName}>Taskvyn</Text>
             </View>
             <View style={styles.backButtonSpacer} />
@@ -103,7 +106,7 @@ function Field({ icon, label, password, onBlur, onFocus, ...props }: FieldProps)
     <View style={styles.fieldWrap}>
       <Text style={styles.fieldLabel}>{label}</Text>
       <View style={[styles.field, focused && styles.fieldFocused]}>
-        <IconifyIcon color={focused ? '#FFFFFF' : '#7C7C82'} name={icon} size={16} />
+        <IconifyIcon color={focused ? INK : '#9A9A9A'} name={icon} size={16} />
         <TextInput
           autoCapitalize="none"
           onBlur={(e) => {
@@ -114,7 +117,7 @@ function Field({ icon, label, password, onBlur, onFocus, ...props }: FieldProps)
             setFocused(true);
             onFocus?.(e);
           }}
-          placeholderTextColor="#5E5E64"
+          placeholderTextColor="#9A9A9A"
           secureTextEntry={Boolean(password && hidden)}
           selectionColor={ACCENT}
           style={styles.input}
@@ -125,7 +128,7 @@ function Field({ icon, label, password, onBlur, onFocus, ...props }: FieldProps)
             accessibilityLabel={hidden ? 'Show password' : 'Hide password'}
             hitSlop={10}
             onPress={() => setHidden((v) => !v)}>
-            <IconifyIcon color="#7C7C82" name={hidden ? 'lucide:eye' : 'lucide:eye-off'} size={16} />
+            <IconifyIcon color="#9A9A9A" name={hidden ? 'lucide:eye' : 'lucide:eye-off'} size={16} />
           </Pressable>
         ) : null}
       </View>
@@ -140,13 +143,13 @@ function PrimaryButton({ label, onPress }: { label: string; onPress: () => void 
       onPress={onPress}
       style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
       <Text style={styles.primaryButtonText}>{label}</Text>
-      <IconifyIcon color={INK} name="lucide:arrow-right" size={15} />
+      <IconifyIcon color="#FFFFFF" name="lucide:arrow-right" size={15} />
     </Pressable>
   );
 }
 
 function FormFeedback({ message, error }: { message: string; error?: boolean }) {
-  return message ? <Text accessibilityLiveRegion="polite" style={{ color: error ? '#F87171' : '#A3E6B0', fontSize: 13, lineHeight: 18, marginTop: 10 }}>{message}</Text> : null;
+  return message ? <Text accessibilityLiveRegion="polite" style={{ color: error ? '#D93D42' : '#1F8A5B', fontSize: 13, lineHeight: 18, marginTop: 10 }}>{message}</Text> : null;
 }
 
 function useAction() {
@@ -231,7 +234,7 @@ function loadNativeGoogleAuth() {
 
 function GoogleSignInUnavailableButton({ message: explanation }: { message: string }) {
   return <View style={styles.googleControl}>
-    <OutlineButton disabled icon={<IconifyIcon name="logos:google-icon" size={16} />} label="Google sign-in unavailable" />
+    <OutlineButton disabled icon={<IconifyIcon name="logos:google-icon" size={16} />} label="Google" accessibilityLabel="Google sign-in unavailable" />
     <FormFeedback error message={explanation} />
   </View>;
 }
@@ -294,7 +297,7 @@ function NativeGoogleSignInButton({ showLabel }: { showLabel: boolean }) {
   };
 
   return <View style={styles.googleControl}>
-    <OutlineButton disabled={busy || !nativeReady} icon={<IconifyIcon name="logos:google-icon" size={16} />} label={showLabel ? 'Continue with Google' : ''} accessibilityLabel={busy ? 'Connecting to Google' : showLabel ? 'Continue with Google' : nativeReady ? 'Sign in with Google' : 'Preparing Google sign-in'} iconOnly={!showLabel} onPress={signInWithGoogle} />
+    <OutlineButton disabled={busy || !nativeReady} icon={<IconifyIcon name="logos:google-icon" size={16} />} label={showLabel ? 'Google' : ''} accessibilityLabel={busy ? 'Connecting to Google' : nativeReady ? 'Continue with Google' : 'Preparing Google sign-in'} iconOnly={!showLabel} onPress={signInWithGoogle} />
     <FormFeedback error={error} message={message} />
   </View>;
 }
@@ -372,7 +375,7 @@ function WebGoogleSignInButton({ showLabel }: { showLabel: boolean }) {
   };
 
   return <View style={styles.googleControl}>
-    <OutlineButton disabled={busy} icon={<IconifyIcon name="logos:google-icon" size={16} />} label={showLabel ? 'Continue with Google' : ''} accessibilityLabel={busy ? 'Connecting to Google' : showLabel ? 'Continue with Google' : 'Sign in with Google'} iconOnly={!showLabel} onPress={signInWithGoogle} />
+    <OutlineButton disabled={busy} icon={<IconifyIcon name="logos:google-icon" size={16} />} label={showLabel ? 'Google' : ''} accessibilityLabel={busy ? 'Connecting to Google' : 'Continue with Google'} iconOnly={!showLabel} onPress={signInWithGoogle} />
     <FormFeedback error={error} message={message} />
   </View>;
 }
@@ -403,7 +406,7 @@ function SocialRow() {
     <View style={styles.socialRow}>
       <View style={{ flex: 1 }}><GoogleSignInButton /></View>
       <Pressable accessibilityLabel="Continue with Apple" accessibilityRole="button" style={styles.socialButton}>
-        <IconifyIcon color="#FFFFFF" name="simple-icons:apple" size={18} />
+        <IconifyIcon color={INK} name="simple-icons:apple" size={18} />
       </Pressable>
     </View>
   );
@@ -444,35 +447,51 @@ export function SignInScreen() {
   return <SignInMethods onEmail={() => setEmailMode(true)} />;
 }
 
-/** Original sign-in layout: close button, centered brand + heading, options at the bottom. */
+/** Welcome / sign-in: brand on top, the revolving app ring, then the sign-in options. */
 function SignInMethods({ onEmail }: { onEmail: () => void }) {
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const [orbit, setOrbit] = useState({ width: 0, height: 0 });
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [rise] = useState(() => new Animated.Value(14));
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(opacity, { duration: 520, toValue: 1, useNativeDriver: Platform.OS !== 'web' }),
+      Animated.spring(rise, { damping: 18, stiffness: 120, toValue: 0, useNativeDriver: Platform.OS !== 'web' }),
+    ]).start();
+  }, [opacity, rise]);
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 }]}>
+    <View style={[styles.screen, { paddingTop: Math.max(insets.top, 16) + 8, paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
       <View style={[styles.frame, styles.methodsFrame]}>
-        <Pressable
-          accessibilityLabel="Close"
-          accessibilityRole="button"
-          hitSlop={14}
-          onPress={() => router.replace('/')}
-          style={({ pressed }) => [styles.methodsClose, pressed && styles.iconPressed]}>
-          <IconifyIcon color="#FFFFFF" name="lucide:x" size={24} />
-        </Pressable>
-        <View style={styles.methodsHeading}>
-          <View style={styles.brandRow}>
-            <Image contentFit="contain" source={require('@/assets/taskvyn.icon/white.svg')} style={styles.methodsLogo} />
-            <Text style={styles.methodsBrand}>
-              Taskvyn <Text style={styles.methodsBrandLight}>account</Text>
-            </Text>
+        <View style={styles.methodsBrandRow}>
+          <Image contentFit="contain" source={require('@/assets/taskvyn.icon/black.svg')} style={styles.methodsLogo} />
+          <Text style={styles.methodsBrand}>Taskvyn</Text>
+        </View>
+
+        <View onLayout={(e) => setOrbit({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })} style={styles.orbit}>
+          {orbit.height > 0 ? (
+            <View style={[styles.heroVideoFrame, { height: Math.min(orbit.height - 20, Math.min(width, 480) * 0.62), width: Math.min(width - 40, 440) }]}>
+              {Platform.OS === 'web' ? <video autoPlay loop muted playsInline src="/splash-hero.mp4" style={{ display: 'block', height: '100%', objectFit: 'cover', width: '100%' }} /> : null}
+            </View>
+          ) : null}
+        </View>
+
+        <Animated.View style={{ opacity, transform: [{ translateY: rise }] }}>
+          <Text style={styles.methodsTitle}>All your apps,{'\n'}working together.</Text>
+          <Text style={styles.methodsSubtitle}>Log in to build and run your workflows.</Text>
+          <Pressable accessibilityRole="button" onPress={onEmail} style={({ pressed }) => [styles.primaryButton, styles.emailButton, pressed && styles.pressed]}>
+            <IconifyIcon color="#FFFFFF" name="lucide:mail" size={17} />
+            <Text style={styles.primaryButtonText}>Continue with email</Text>
+          </Pressable>
+          <Divider label="or" />
+          <View style={styles.socialRow}>
+            <View style={{ flex: 1 }}><GoogleSignInButton showLabel /></View>
+            <View style={{ flex: 1 }}>
+              <OutlineButton icon={<IconifyIcon color={INK} name="simple-icons:apple" size={17} />} label="Apple" accessibilityLabel="Continue with Apple" />
+            </View>
           </View>
-          <Text style={styles.methodsTitle}>{'Log in to Taskvyn using\nyour preferred method!'}</Text>
-        </View>
-        <View style={styles.socialStack}>
-          <OutlineButton icon={<IconifyIcon color="#FFFFFF" name="lucide:mail" size={17} />} label="Continue with email" onPress={onEmail} />
-          <GoogleSignInButton showLabel />
-          <OutlineButton icon={<IconifyIcon color="#FFFFFF" name="simple-icons:apple" size={17} />} label="Continue with Apple" />
-        </View>
-        <AuthSwitch label="New to Taskvyn?" link="Sign Up" onPress={() => router.replace('/sign-up')} />
+          <AuthSwitch label="New to Taskvyn?" link="Sign up" onPress={() => router.replace('/sign-up')} />
+        </Animated.View>
       </View>
     </View>
   );
@@ -522,7 +541,7 @@ export function ForgotPasswordScreen() {
         <>
           <PrimaryButton label={action.busy ? 'Sending…' : 'Send Code'} onPress={requestCode} />
           <Pressable accessibilityRole="link" onPress={() => router.replace('/sign-in')} style={styles.centerLink}>
-            <IconifyIcon color="#FFFFFF" name="lucide:arrow-left" size={14} />
+            <IconifyIcon color={INK} name="lucide:arrow-left" size={14} />
             <Text style={styles.centerLinkText}>Back to Log In</Text>
           </Pressable>
           <FormFeedback error={action.error} message={action.message} />
@@ -624,136 +643,63 @@ export function ResetPasswordScreen() {
   );
 }
 
+const t = { color: INK, fontFamily: Fonts.sans } as const;
 const styles = StyleSheet.create({
-  screen: { backgroundColor: '#000000', flex: 1 },
-  glow: {
-    experimental_backgroundImage: 'radial-gradient(circle at 50% 0%, rgba(255,255,255,0.07), rgba(0,0,0,0) 60%)',
-    height: 420,
-    left: 0,
-    position: 'absolute',
-    right: 0,
-    top: 0,
-  } as object,
+  screen: { backgroundColor: '#FFFFFF', flex: 1 },
   scroll: { flexGrow: 1 },
   methodsFrame: { flex: 1 },
-  methodsClose: { alignItems: 'center', alignSelf: 'flex-end', height: 44, justifyContent: 'center', width: 44 },
-  methodsHeading: { alignItems: 'center', flex: 1, justifyContent: 'center', paddingVertical: 32 },
-  methodsLogo: { height: 20, width: 20 },
-  methodsBrand: { color: '#FFFFFF', fontSize: 19, fontWeight: '800', letterSpacing: -0.5 },
-  methodsBrandLight: { fontWeight: '400' },
-  methodsTitle: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    lineHeight: 29,
-    marginTop: 16,
-    textAlign: 'center',
-  },
+  methodsBrandRow: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 8, height: 44 },
+  methodsLogo: { height: 24, width: 24 },
+  methodsBrand: { ...t, fontSize: 21, fontWeight: '800', letterSpacing: -0.8 },
+  orbit: { alignItems: 'center', flex: 1, justifyContent: 'center', minHeight: 220 },
+  heroVideoFrame: { backgroundColor: '#F5F5F5', borderRadius: 24, overflow: 'hidden' },
+  methodsTitle: { ...t, fontSize: 28, fontWeight: '800', letterSpacing: -1, lineHeight: 33, textAlign: 'center' },
+  methodsSubtitle: { ...t, color: MUTED, fontSize: 14.5, marginBottom: 22, marginTop: 8, textAlign: 'center' },
+  emailButton: { gap: 9, marginTop: 0 },
   footer: { marginTop: 'auto', paddingTop: 28 },
-  frame: { alignSelf: 'center', flex: 1, maxWidth: 480, paddingHorizontal: 28, width: '100%' },
+  frame: { alignSelf: 'center', flex: 1, maxWidth: 480, paddingHorizontal: 20, width: '100%' },
   topBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 26 },
-  backButton: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    borderColor: 'rgba(255,255,255,0.1)',
-    borderRadius: 11,
-    borderWidth: 1,
-    height: 34,
-    justifyContent: 'center',
-    width: 34,
-  },
+  backButton: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
   backButtonSpacer: { width: 34 },
-  iconPressed: { opacity: 0.6, transform: [{ scale: 0.94 }] },
-  brandRow: { alignItems: 'center', flexDirection: 'row', gap: 8 },
+  iconPressed: { opacity: 0.6 },
+  brandRow: { alignItems: 'center', flexDirection: 'row', gap: 7 },
   brandLogo: { height: 18, width: 18 },
-  brandName: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: -0.6 },
-  title: { color: '#FFFFFF', fontSize: 22, fontWeight: '800', letterSpacing: -0.5, lineHeight: 28 },
-  subtitle: { color: '#8E8E94', fontSize: 13.5, lineHeight: 19, marginTop: 6 },
-  content: { marginTop: 22 },
-  form: { gap: 13 },
+  brandName: { ...t, fontSize: 16, fontWeight: '800', letterSpacing: -0.6 },
+  title: { ...t, fontSize: 28, fontWeight: '800', letterSpacing: -1, lineHeight: 33 },
+  subtitle: { ...t, color: MUTED, fontSize: 14, lineHeight: 20, marginTop: 6 },
+  content: { marginTop: 24 },
+  form: { gap: 14 },
   fieldWrap: { gap: 6 },
-  fieldLabel: { color: '#C9C9CE', fontSize: 12, fontWeight: '600', marginLeft: 4 },
-  field: {
-    alignItems: 'center',
-    backgroundColor: '#0E0E10',
-    borderColor: '#26262A',
-    borderRadius: 13,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 10,
-    height: 46,
-    paddingHorizontal: 14,
-  },
-  fieldFocused: { backgroundColor: '#141416', borderColor: '#8A8A90' },
-  input: { color: '#FFFFFF', flex: 1, fontSize: 14.5, height: '100%', outlineStyle: 'none' } as object,
+  fieldLabel: { ...t, color: '#3A3A3C', fontSize: 12.5, fontWeight: '600', marginLeft: 4 },
+  field: { alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 14, borderWidth: 1.5, flexDirection: 'row', gap: 10, height: 50, paddingHorizontal: 16 },
+  fieldFocused: { backgroundColor: '#FFFFFF', borderColor: '#E2E2E6' },
+  input: { ...t, flex: 1, fontSize: 15.5, height: '100%', letterSpacing: -0.1, outlineStyle: 'none' } as object,
   forgotLink: { alignSelf: 'flex-end', marginTop: -4 },
-  forgotText: { color: ACCENT, fontSize: 13, fontWeight: '700' },
-  primaryButton: {
-    alignItems: 'center',
-    backgroundColor: ACCENT,
-    borderRadius: 999,
-    flexDirection: 'row',
-    gap: 6,
-    height: 50,
-    justifyContent: 'center',
-    marginTop: 6,
-  },
-  pressed: { opacity: 0.86, transform: [{ scale: 0.985 }] },
-  primaryButtonText: { color: INK, fontSize: 15, fontWeight: '800' },
-  socialStack: { gap: 12 },
-  outlineButton: {
-    alignItems: 'center',
-    backgroundColor: '#0B0B0D',
-    borderColor: '#26262A',
-    borderRadius: 999,
-    borderWidth: 1,
-    flexDirection: 'row',
-    height: 42,
-    justifyContent: 'center',
-  },
-  outlinePressed: { backgroundColor: '#141417', borderColor: '#45454B', transform: [{ scale: 0.985 }] },
-  outlineDisabled: { opacity: 0.58 },
+  forgotText: { ...t, fontSize: 13, fontWeight: '600' },
+  primaryButton: { alignItems: 'center', backgroundColor: '#25262B', borderRadius: 999, flexDirection: 'row', gap: 6, height: 52, justifyContent: 'center', marginTop: 6 },
+  pressed: { opacity: 0.85, transform: [{ scale: 0.985 }] },
+  primaryButtonText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 15.5, fontWeight: '600', letterSpacing: -0.2 },
+  outlineButton: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 999, flexDirection: 'row', gap: 8, height: 50, justifyContent: 'center' },
+  outlinePressed: { backgroundColor: '#ECECEE', transform: [{ scale: 0.985 }] },
+  outlineDisabled: { opacity: 0.55 },
   outlineIconOnly: { alignItems: 'center', justifyContent: 'center' },
   googleControl: { gap: 2 },
-  outlineIcon: { left: 22, position: 'absolute' },
+  outlineIcon: { position: 'relative' },
   outlineIconCentered: { position: 'relative' },
-  outlineLabel: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
-  divider: { alignItems: 'center', flexDirection: 'row', gap: 12, marginVertical: 20 },
-  dividerLine: { backgroundColor: '#222226', flex: 1, height: 1 },
-  dividerText: { color: '#6E6E74', fontSize: 12 },
-  socialRow: { flexDirection: 'row', gap: 12 },
-  socialButton: {
-    alignItems: 'center',
-    backgroundColor: '#0B0B0D',
-    borderColor: '#26262A',
-    borderRadius: 13,
-    borderWidth: 1,
-    flex: 1,
-    height: 44,
-    justifyContent: 'center',
-  },
+  outlineLabel: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
+  divider: { alignItems: 'center', flexDirection: 'row', gap: 12, marginVertical: 16 },
+  dividerLine: { backgroundColor: '#EDEDEF', flex: 1, height: 1 },
+  dividerText: { ...t, color: '#A0A0A0', fontSize: 12.5 },
+  socialRow: { flexDirection: 'row', gap: 10 },
+  socialButton: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 999, flex: 1, height: 50, justifyContent: 'center' },
   switchRow: { flexDirection: 'row', justifyContent: 'center', marginTop: 20 },
-  switchMuted: { color: '#7A7A80', fontSize: 13 },
-  switchLink: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
-  helper: { color: '#6E6E74', fontSize: 12, lineHeight: 16, marginLeft: 4, marginTop: -6 },
+  switchMuted: { ...t, color: MUTED, fontSize: 13.5 },
+  switchLink: { ...t, fontSize: 13.5, fontWeight: '700' },
+  helper: { ...t, color: MUTED, fontSize: 12, lineHeight: 16, marginLeft: 4, marginTop: -6 },
   centerLink: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 6, marginTop: 20 },
-  centerLinkText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  centerLinkText: { ...t, fontSize: 13.5, fontWeight: '600' },
   otpRow: { flexDirection: 'row', gap: 10, justifyContent: 'space-between', marginBottom: 22 },
-  otpInput: {
-    backgroundColor: '#0E0E10',
-    borderColor: '#26262A',
-    borderRadius: 13,
-    borderWidth: 1,
-    color: '#FFFFFF',
-    flex: 1,
-    fontSize: 19,
-    fontWeight: '800',
-    height: 50,
-    maxWidth: 64,
-    outlineStyle: 'none',
-    textAlign: 'center',
-  } as object,
-  otpFilled: { borderColor: '#3A3A40' },
-  otpFocused: { backgroundColor: '#141416', borderColor: '#8A8A90' },
+  otpInput: { ...t, backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 14, borderWidth: 1.5, flex: 1, fontSize: 20, fontWeight: '700', height: 54, maxWidth: 64, outlineStyle: 'none', textAlign: 'center' } as object,
+  otpFilled: { backgroundColor: '#FFFFFF', borderColor: '#EDEDEF' },
+  otpFocused: { backgroundColor: '#FFFFFF', borderColor: '#C9C9CF' },
 });

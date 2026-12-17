@@ -5,7 +5,7 @@ import { AuthProvider, useAuth } from '@/auth/auth-context';
 
 export default function RootLayout() {
   return (
-    <AuthProvider><StatusBar style="light" /><Routes /></AuthProvider>
+    <AuthProvider><StatusBar style="dark" /><Routes /></AuthProvider>
   );
 }
 
@@ -17,7 +17,7 @@ function Routes() {
   const signedIn = Boolean(user);
   return (
     <View style={styles.root}>
-      <Stack screenOptions={{ animation: 'fade', contentStyle: { backgroundColor: '#000000' }, headerShown: false }}>
+      <Stack screenOptions={{ animation: 'fade', contentStyle: { backgroundColor: '#FFFFFF' }, headerShown: false }}>
         <Stack.Screen name="index" />
         <Stack.Screen name="gmail" />
         <Stack.Protected guard={!signedIn}>
@@ -32,12 +32,12 @@ function Routes() {
           <Stack.Screen name="folder/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
         </Stack.Protected>
       </Stack>
-      {loading && !user ? <View style={styles.splash}><ActivityIndicator color="#fff" /></View> : null}
+      {loading && !user ? <View style={styles.splash}><ActivityIndicator color="#111111" /></View> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { backgroundColor: '#000', flex: 1 },
-  splash: { ...StyleSheet.absoluteFill, alignItems: 'center', backgroundColor: '#000', justifyContent: 'center' },
+  root: { backgroundColor: '#FFFFFF', flex: 1 },
+  splash: { ...StyleSheet.absoluteFill, alignItems: 'center', backgroundColor: '#FFFFFF', justifyContent: 'center' },
 });
