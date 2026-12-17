@@ -1,4 +1,5 @@
 import { IconifyIcon } from '@/components/iconify-icon';
+import { SignInHero } from '@/components/auth/sign-in-hero';
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ComponentRef, ReactNode, useEffect, useRef, useState } from 'react';
@@ -13,7 +14,6 @@ import {
   TextInput,
   TextInputProps,
   TurboModuleRegistry,
-  useWindowDimensions,
   View,
   type TurboModule,
 } from 'react-native';
@@ -447,11 +447,9 @@ export function SignInScreen() {
   return <SignInMethods onEmail={() => setEmailMode(true)} />;
 }
 
-/** Welcome / sign-in: brand on top, the revolving app ring, then the sign-in options. */
+/** Welcome / sign-in: brand, splash video, and sign-in options. */
 function SignInMethods({ onEmail }: { onEmail: () => void }) {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const [orbit, setOrbit] = useState({ width: 0, height: 0 });
   const [opacity] = useState(() => new Animated.Value(0));
   const [rise] = useState(() => new Animated.Value(14));
   useEffect(() => {
@@ -461,20 +459,16 @@ function SignInMethods({ onEmail }: { onEmail: () => void }) {
     ]).start();
   }, [opacity, rise]);
   return (
-    <View style={[styles.screen, { paddingTop: Math.max(insets.top, 16) + 8, paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
-      <View style={[styles.frame, styles.methodsFrame]}>
+    <ScrollView
+      contentContainerStyle={[styles.scroll, { paddingTop: Math.max(insets.top, 16) + 8, paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
+      style={styles.screen}>
+      <View style={styles.frame}>
         <View style={styles.methodsBrandRow}>
           <Image contentFit="contain" source={require('@/assets/taskvyn.icon/black.svg')} style={styles.methodsLogo} />
           <Text style={styles.methodsBrand}>Taskvyn</Text>
         </View>
 
-        <View onLayout={(e) => setOrbit({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })} style={styles.orbit}>
-          {orbit.height > 0 ? (
-            <View style={[styles.heroVideoFrame, { height: Math.min(orbit.height - 20, Math.min(width, 480) * 0.62), width: Math.min(width - 40, 440) }]}>
-              {Platform.OS === 'web' ? <video autoPlay loop muted playsInline src="/splash-hero.mp4" style={{ display: 'block', height: '100%', objectFit: 'cover', width: '100%' }} /> : null}
-            </View>
-          ) : null}
-        </View>
+        <SignInHero />
 
         <Animated.View style={{ opacity, transform: [{ translateY: rise }] }}>
           <Text style={styles.methodsTitle}>All your apps,{'\n'}working together.</Text>
@@ -493,7 +487,7 @@ function SignInMethods({ onEmail }: { onEmail: () => void }) {
           <AuthSwitch label="New to Taskvyn?" link="Sign up" onPress={() => router.replace('/sign-up')} />
         </Animated.View>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -647,12 +641,9 @@ const t = { color: INK, fontFamily: Fonts.sans } as const;
 const styles = StyleSheet.create({
   screen: { backgroundColor: '#FFFFFF', flex: 1 },
   scroll: { flexGrow: 1 },
-  methodsFrame: { flex: 1 },
   methodsBrandRow: { alignItems: 'center', alignSelf: 'center', flexDirection: 'row', gap: 8, height: 44 },
   methodsLogo: { height: 24, width: 24 },
   methodsBrand: { ...t, fontSize: 21, fontWeight: '800', letterSpacing: -0.8 },
-  orbit: { alignItems: 'center', flex: 1, justifyContent: 'center', minHeight: 220 },
-  heroVideoFrame: { backgroundColor: '#F5F5F5', borderRadius: 24, overflow: 'hidden' },
   methodsTitle: { ...t, fontSize: 28, fontWeight: '800', letterSpacing: -1, lineHeight: 33, textAlign: 'center' },
   methodsSubtitle: { ...t, color: MUTED, fontSize: 14.5, marginBottom: 22, marginTop: 8, textAlign: 'center' },
   emailButton: { gap: 9, marginTop: 0 },
