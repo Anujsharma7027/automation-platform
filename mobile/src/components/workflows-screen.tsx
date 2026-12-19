@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, BackHandler, Easing, Keyboard, PanResponder, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, Share } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import Svg, { Circle, ClipPath, Defs, FeGaussianBlur, Filter, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -75,6 +75,12 @@ export function WorkflowsScreen() {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { setSelected(new Set()); return true; });
     return () => sub.remove();
   }, [selecting]);
+  // Back (when nothing is selected) returns to the home page instead of closing the app.
+  useFocusEffect(useCallback(() => {
+    if (selecting) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { router.dismissTo('/dashboard'); return true; });
+    return () => sub.remove();
+  }, [selecting]));
   const topPad = Math.max(insets.top, 16);
   const barH = topPad + 54;
   const scrollY = useRef(new Animated.Value(0)).current;
