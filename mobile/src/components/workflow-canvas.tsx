@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useToast } from '@/components/toast';
 import {
   Animated,
   BackHandler,
@@ -543,7 +544,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     stepDrafts,
   );
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const toast = useToast();
   const [running, setRunning] = useState(false);
   const [view, setView] = useState({ w: 390, h: 640 });
   const drawerAnim = useRef(new Animated.Value(0)).current;
@@ -1075,7 +1076,8 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
 
   const renameWorkflow = (value: string) => setName(value);
 
-  const leave = () => (router.canGoBack() ? router.back() : router.replace('/dashboard'));
+  // Back from the canvas always lands on the home page.
+  const leave = () => router.dismissTo('/dashboard');
   const goBack = () => (dirty ? setDialog('leave') : leave());
 
   // Android back asks before discarding changes (open drawers handle back first).
@@ -1118,7 +1120,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     });
   };
 
-  const showNotice = (text: string, error = false) => setNotice({ text, error });
+  const showNotice = (text: string, error = false) => toast.show({ message: text, type: error ? 'error' : 'success' });
 
   const canvasState = () => ({ nodes: nodes as unknown[], steps: stepDrafts as Record<string, unknown> });
   const workflowName = () => (name.trim() || 'Untitled1').slice(0, 120);
@@ -1590,14 +1592,6 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
             onPause={() => void stopWorkflow()}
             onPublish={() => void publish()}
           />
-
-          {notice ? <Pressable accessibilityRole="alert" onPress={() => setNotice(null)}
-            style={[styles.notice, notice.error && styles.noticeError, { top: header.top + header.btn + 12 }]}>
-            <IconifyIcon color={notice.error ? '#B42318' : '#21825B'} name={notice.error ? 'lucide:circle-alert' : 'lucide:circle-check'} size={16} />
-            <Text style={styles.noticeText}>{notice.text}</Text>
-            <IconifyIcon color="#8B8D87" name="lucide:x" size={14} />
-          </Pressable> : null}
-
 
           {dragKey
             ? (() => {
@@ -2078,13 +2072,6 @@ const styles = StyleSheet.create({
   dialogBtnText: { fontSize: 14, fontWeight: '500', color: '#6B6D68', letterSpacing: -0.2 },
   dialogBtnTextStrong: { fontWeight: '600', color: '#141518' },
   dialogBtnTextDanger: { color: '#D93D42' },
-  notice: {
-    position: 'absolute', left: 16, right: 16, zIndex: 40, flexDirection: 'row', alignItems: 'center', gap: 10,
-    paddingVertical: 12, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DDE8E1',
-    shadowColor: '#14161A', shadowOpacity: 0.12, shadowRadius: 18, shadowOffset: { width: 0, height: 6 }, elevation: 8,
-  },
-  noticeError: { borderColor: '#F3D2CF' },
-  noticeText: { flex: 1, color: '#242528', fontSize: 12.5, lineHeight: 18, fontWeight: '500' },
   editPill: {
     position: 'absolute', bottom: 92, alignSelf: 'center', zIndex: 30, flexDirection: 'row', alignItems: 'center', gap: 7,
     paddingVertical: 10, paddingHorizontal: 16, borderRadius: 999, backgroundColor: '#17181A',
