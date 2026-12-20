@@ -3,16 +3,79 @@ import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { processRole } from './workflows/process-role';
 
+function parseCorsOrigins(): string[] | undefined {
+  const raw = process.env.CORS_ORIGINS?.trim();
+  if (!raw) {
+    return undefined;
+  }
+  const origins = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (origins.length === 0) {
+    return undefined;
+  }
+  for (const origin of origins) {
+    if (origin === '*') {
+      throw new Error('CORS_ORIGINS must not contain wildcard "*"');
+    }
+    try {
+      new URL(origin);
+    } catch {
+      throw new Error(`CORS_ORIGINS contains invalid origin: ${origin}`);
+    }
+  }
+  return origins;
+}
+
+function getCorsConfig() {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const configuredOrigins = parseCorsOrigins();
+
+  if (isProduction) {
+    if (!configuredOrigins || configuredOrigins.length === 0) {
+      console.warn(
+        '[CORS] Production mode: CORS_ORIGINS is not set. Browser origins will be rejected. ' +
+          'Set CORS_ORIGINS to a comma-separated list of allowed frontend origins (e.g., https://app.example.com). ' +
+          'Native mobile and server-to-server clients without an Origin header will continue to work.',
+      );
+      return {
+        origin: false,
+        methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+        credentials: false,
+        optionsSuccessStatus: 204,
+      };
+    }
+    return {
+      origin: configuredOrigins,
+      methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+      credentials: false,
+      optionsSuccessStatus: 204,
+    };
+  }
+
+  const devOrigins = configuredOrigins ?? [
+    'http://localhost:3000',
+    'http://localhost:8081',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:8081',
+  ];
+  return {
+    origin: devOrigins,
+    methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+    credentials: false,
+    optionsSuccessStatus: 204,
+  };
+}
+
 async function bootstrap() {
   if (processRole() === 'worker') {
-    // Background workers only (trigger polling + workflow execution), no HTTP server.
     const context = await NestFactory.createApplicationContext(AppModule);
     context.enableShutdownHooks();
     return;
   }
   const app = await NestFactory.create(AppModule);
-  app.enableCors();
-  // Lets BullMQ workers finish their current job on SIGTERM.
+  app.enableCors(getCorsConfig());
   app.enableShutdownHooks();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   await app.listen(process.env.PORT || 3000, '0.0.0.0');
