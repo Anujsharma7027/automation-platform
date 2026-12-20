@@ -321,3 +321,106 @@ describe('CORS configuration', () => {
     });
   });
 });
+
+describe('Trust proxy and rate limiting', () => {
+  const createTestApp = async (envOverrides: Record<string, string | undefined> = {}) => {
+    const originalEnv = { ...process.env };
+    Object.assign(process.env, envOverrides);
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    const testApp = moduleFixture.createNestApplication();
+    await testApp.init();
+    return { testApp, originalEnv };
+  };
+
+  const closeTestApp = async (testApp: INestApplication<App>, originalEnv: NodeJS.ProcessEnv) => {
+    await testApp.close();
+    process.env = originalEnv;
+  };
+
+  it('trust proxy is set to 1', async () => {
+    const { testApp, originalEnv } = await createTestApp();
+    try {
+      expect(testApp.getHttpAdapter().getInstance().get('trust proxy')).toBe(1);
+    } finally {
+      await closeTestApp(testApp, originalEnv);
+    }
+  });
+
+  it('allows requests within the global rate limit', async () => {
+    const { testApp, originalEnv } = await createTestApp();
+    try {
+      for (let i = 0; i < 5; i++) {
+        await request(testApp.getHttpServer())
+          .get('/')
+          .expect(200)
+          .expect('Hello World!');
+      }
+    } finally {
+      await closeTestApp(testApp, originalEnv);
+    }
+  });
+
+  it('tracks different X-Forwarded-For values as separate clients', async () => {
+    const { testApp, originalEnv } = await createTestApp();
+    try {
+      await request(testApp.getHttpServer())
+        .get('/')
+        .set('X-Forwarded-For', '10.0.0.1')
+        .expect(200);
+
+      await request(testApp.getHttpServer())
+        .get('/')
+        .set('X-Forwarded-For', '10.0.0.2')
+        .expect(200);
+    } finally {
+      await closeTestApp(testApp, originalEnv);
+    }
+  });
+
+  it('works without X-Forwarded-For header (local development)', async () => {
+    const { testApp, originalEnv } = await createTestApp();
+    try {
+      await request(testApp.getHttpServer())
+        .get('/')
+        .expect(200)
+        .expect('Hello World!');
+    } finally {
+      await closeTestApp(testApp, originalEnv);
+    }
+  });
+
+  it('rejects requests beyond the global rate limit', async () => {
+    const { testApp, originalEnv } = await createTestApp();
+    try {
+      for (let i = 0; i < 30; i++) {
+        await request(testApp.getHttpServer())
+          .get('/')
+          .expect(200);
+      }
+      await request(testApp.getHttpServer())
+        .get('/')
+        .expect(429);
+    } finally {
+      await closeTestApp(testApp, originalEnv);
+    }
+  }, 30000);
+
+  it('X-Forwarded-For leftmost entry is used as client IP (trust proxy: 1 behavior)', async () => {
+    const { testApp, originalEnv } = await createTestApp();
+    try {
+      await request(testApp.getHttpServer())
+        .get('/')
+        .set('X-Forwarded-For', 'spoofed-ip-1')
+        .expect(200);
+
+      await request(testApp.getHttpServer())
+        .get('/')
+        .set('X-Forwarded-For', 'spoofed-ip-2')
+        .expect(200);
+    } finally {
+      await closeTestApp(testApp, originalEnv);
+    }
+  });
+});

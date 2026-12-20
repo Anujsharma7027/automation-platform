@@ -76,6 +76,13 @@ async function bootstrap() {
   }
   const app = await NestFactory.create(AppModule);
   app.enableCors(getCorsConfig());
+  // Render terminates TLS at its load balancer and sits behind Cloudflare.
+  // The app sees the proxy IP by default; trust exactly one proxy hop so
+  // req.ip resolves to the real client IP from X-Forwarded-For.
+  // Render does not sanitize incoming X-Forwarded-For headers, so trust
+  // proxy is set to 1 (one hop) rather than true, preventing blind trust
+  // of every hop in the forwarded chain.
+  app.getHttpAdapter().getInstance().set('trust proxy', 1);
   app.enableShutdownHooks();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   await app.listen(process.env.PORT || 3000, '0.0.0.0');
