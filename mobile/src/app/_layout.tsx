@@ -2,10 +2,11 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { AuthProvider, useAuth } from '@/auth/auth-context';
+import { ToastProvider } from '@/components/toast';
 
 export default function RootLayout() {
   return (
-    <AuthProvider><StatusBar style="dark" /><Routes /></AuthProvider>
+    <AuthProvider><ToastProvider><StatusBar style="dark" /><Routes /></ToastProvider></AuthProvider>
   );
 }
 
