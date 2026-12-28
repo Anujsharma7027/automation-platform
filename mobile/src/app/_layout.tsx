@@ -32,6 +32,7 @@ function Routes() {
           <Stack.Screen name="history" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="teams" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="team/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
+          <Stack.Screen name="team-activity" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="folder/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
         </Stack.Protected>
       </Stack>

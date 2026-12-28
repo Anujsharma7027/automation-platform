@@ -171,8 +171,8 @@ export function TeamDetailScreen() {
 
               <View style={styles.actions}>
                 <Action icon="lucide:folder-open" label="Shared folders" onPress={() => router.push('/workflows')} />
-                <Action icon="lucide:activity" label="Team activity" onPress={() => router.push('/activity')} />
-                <Action icon="lucide:plug-zap" label="App activity" onPress={() => router.push('/history')} />
+                <Action icon="lucide:activity" label="Team activity" onPress={() => router.push({ pathname: '/team-activity', params: { id: team.id } })} />
+                <Action icon="lucide:plug-zap" label="App connections" onPress={() => router.push('/history')} />
               </View>
             </>}
 
@@ -266,7 +266,7 @@ function Meter({ pct }: { pct: number }) {
 function Action({ icon, label, onPress }: { icon: Icon; label: string; onPress: () => void }) {
   return <Pressable accessibilityLabel={label} accessibilityRole="button" onPress={onPress} style={styles.actionWrap}>
     {({ pressed }) => <>
-      <View style={[styles.action, pressed && styles.actionPressed]}><IconifyIcon color={INK} name={icon} size={22} /></View>
+      <View style={[styles.action, pressed && styles.actionPressed]}><IconifyIcon color="#6B6D73" name={icon} size={21} /></View>
       <Text numberOfLines={1} style={styles.actionText}>{label}</Text>
     </>}
   </Pressable>;

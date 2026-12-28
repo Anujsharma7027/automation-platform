@@ -199,9 +199,9 @@ export function FolderScreen() {
           showsVerticalScrollIndicator={false}>
           <View style={styles.content}>
             <View style={styles.header}>
-              <Animated.View style={[styles.titleRow, { opacity: bigFade }]}>
-                {selecting ? null : <Pressable accessibilityLabel="Back to folders" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
-                  <IconifyIcon color={INK} name="lucide:chevron-left" size={26} />
+              <Animated.View style={[styles.titleRow, { marginRight: selecting ? 132 : 88 }, { opacity: bigFade }]}>
+                {selecting ? null : <Pressable accessibilityLabel="Back to folders" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.backPressed]}>
+                  <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
                 </Pressable>}
                 <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{title}</Text>
               </Animated.View>
@@ -257,8 +257,8 @@ export function FolderScreen() {
         </Animated.View>
         <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
           <Animated.View pointerEvents="box-none" style={[styles.barTitleWrap, { opacity: barFade, transform: [{ translateY: barTitleY }] }]}>
-            {selecting ? null : <Pressable accessibilityLabel="Back to folders" hitSlop={8} onPress={back} style={styles.barBack}>
-              <IconifyIcon color={INK} name="lucide:chevron-left" size={20} />
+            {selecting ? null : <Pressable accessibilityLabel="Back to folders" hitSlop={8} onPress={back} style={({ pressed }) => [styles.barBack, pressed && styles.backPressed]}>
+              <IconifyIcon color={INK} name="lucide:arrow-left" size={17} />
             </Pressable>}
             <View pointerEvents="none" style={{ flex: 1 }}>
               <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
@@ -533,11 +533,12 @@ const styles = StyleSheet.create({
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   titleRow: { alignItems: 'center', flex: 1, flexDirection: 'row', marginRight: 130 },
-  back: { marginLeft: -6, marginRight: 2 },
+  back: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 10, paddingRight: 1, width: 34 },
+  backPressed: { backgroundColor: SURFACE },
   title: { ...t, flexShrink: 1, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
   topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
   barTitleWrap: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 4, marginRight: 12 },
-  barBack: { marginLeft: -6 },
+  barBack: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 6, paddingRight: 1, width: 34 },
   barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
   barSub: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
