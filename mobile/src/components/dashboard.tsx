@@ -262,8 +262,8 @@ const styles = StyleSheet.create({
     pressed: { opacity: 0.6 },
 
 
-    teams: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#ECECEE', borderRadius: 20, borderWidth: 1, flexDirection: 'row', gap: 14, marginTop: 16, paddingLeft: 12, paddingRight: 14, paddingVertical: 10 },
-    teamsPressed: { backgroundColor: '#FAFAFA' },
+    teams: { alignItems: 'center', backgroundColor: '#F5F5F5', borderRadius: 20, flexDirection: 'row', gap: 14, marginTop: 16, paddingLeft: 12, paddingRight: 14, paddingVertical: 10 },
+    teamsPressed: { backgroundColor: '#EFEFF1' },
     teamsTitle: { ...t, fontSize: 16, fontWeight: '600', letterSpacing: -0.25 },
     teamsSub: { color: MUTED, fontFamily: Fonts.serif, fontSize: 13, fontStyle: 'italic', letterSpacing: -0.3, marginTop: 3 },
 

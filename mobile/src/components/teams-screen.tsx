@@ -17,14 +17,14 @@ const MUTED = '#8A8A8A';
 const NATIVE = Platform.OS !== 'web';
 const SELECTION = Platform.OS === 'android' ? 'rgba(47,107,234,0.26)' : INK;
 
-type Role = 'Owner' | 'Admin' | 'Member';
-type Team = {
+export type Role = 'Owner' | 'Admin' | 'Member';
+export type Team = {
   id: string; name: string; purpose: string; role: Role; color: string;
   photo: number; members: { initials: string; color: string; photo: number }[]; memberCount: number; workflows: number; live: number; folders: number; activity: string;
 };
 
 // Bundled sample headshots for the UI-only teams below.
-const PHOTOS = [
+export const PHOTOS = [
   require('@/assets/images/people/p00.jpg'), require('@/assets/images/people/p01.jpg'), require('@/assets/images/people/p02.jpg'), require('@/assets/images/people/p03.jpg'),
   require('@/assets/images/people/p04.jpg'), require('@/assets/images/people/p05.jpg'), require('@/assets/images/people/p06.jpg'), require('@/assets/images/people/p07.jpg'),
   require('@/assets/images/people/p08.jpg'), require('@/assets/images/people/p09.jpg'), require('@/assets/images/people/p10.jpg'), require('@/assets/images/people/p11.jpg'),
@@ -32,7 +32,7 @@ const PHOTOS = [
 ];
 
 // UI-only sample teams until the Teams API is available.
-const TEAMS: Team[] = [
+export const TEAMS: Team[] = [
   { id: 'acme', photo: 3, name: 'Acme Inc.', purpose: 'Company workspace', role: 'Owner', color: '#1D1D1F', memberCount: 12, workflows: 24, live: 18, folders: 6, activity: 'Active 4 min ago',
     members: [{ initials: 'SK', color: '#2F54C8', photo: 0 }, { initials: 'DR', color: '#B8642A', photo: 5 }, { initials: 'PS', color: '#1F8A5B', photo: 9 }] },
   { id: 'growth', photo: 2, name: 'Growth', purpose: 'Marketing and lifecycle', role: 'Admin', color: '#2F54C8', memberCount: 5, workflows: 11, live: 8, folders: 3, activity: 'Active 1 hr ago',
@@ -167,8 +167,8 @@ function TeamCard({ team, onMore }: { team: Team; onMore: (x: number, y: number,
   const more = useRef<View>(null);
   const extra = team.memberCount - team.members.length;
   return (
-    <Pressable accessibilityHint="Opens shared workflows" accessibilityLabel={`${team.name}, ${team.memberCount} members, ${team.role}`} accessibilityRole="button"
-      onPress={() => router.push('/workflows')} style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}>
+    <Pressable accessibilityHint="Opens team" accessibilityLabel={`${team.name}, ${team.memberCount} members, ${team.role}`} accessibilityRole="button"
+      onPress={() => router.push({ pathname: '/team/[id]', params: { id: team.id } })} style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}>
       <CardGlass id={team.id} />
       <View style={styles.cardTop}>
         <Image accessibilityLabel={`${team.name} photo`} contentFit="cover" source={PHOTOS[team.photo]} style={styles.teamMark} transition={150} />
