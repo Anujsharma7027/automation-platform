@@ -77,7 +77,8 @@ export class AuthService {
       return { message: 'A new code has been sent.' };
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() === HttpStatus.TOO_MANY_REQUESTS) throw error;
-      return { message: 'If verification is needed, a code has been sent.' };
+      // Do not report success when delivery failed; this also lets the client offer a real retry.
+      throw error;
     }
   }
 

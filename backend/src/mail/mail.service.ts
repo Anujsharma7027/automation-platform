@@ -25,6 +25,10 @@ export class MailService {
     const from = this.config.get<string>('EMAIL_FROM')?.trim();
     if (!apiKey || !from) throw new ServiceUnavailableException('Email delivery is not configured');
     const { error } = await this.resend.emails.send({ from, to, subject, html });
-    if (error) throw new ServiceUnavailableException('Email could not be delivered. Please try again later.');
+    if (error) {
+      // Keep the provider response in server logs; the HTTP response remains safe for clients.
+      console.error(`[mail] Resend rejected ${subject}: ${error.name}: ${error.message}`);
+      throw new ServiceUnavailableException('Email could not be delivered. Check the server logs for the Resend error.');
+    }
   }
 }
