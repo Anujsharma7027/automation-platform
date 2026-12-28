@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../auth/decorators/current-user/current-user.decorator';
 import type { AuthenticatedRequestUser } from '../auth/decorators/current-user/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth/jwt-auth.guard';
-import { CreateWorkflowDto, ListRunsDto, RunHistoryDto, UpdateWorkflowDto } from './dto/workflow.dto';
+import { CreateWorkflowDto, ListRunsDto, ReconcileRunDto, RunHistoryDto, UpdateWorkflowDto } from './dto/workflow.dto';
 import { WorkflowsService } from './workflows.service';
 
 @Controller('workflows')
@@ -78,6 +78,19 @@ export class WorkflowsController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   replay(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string, @Param('runId') runId: string) {
     return this.workflows.replayRun(user.userId, id, runId);
+  }
+
+  /** Reconciles a blocked run (mark it failed or reset its blocked step to retry). */
+  @Post(':id/runs/:runId/reconcile')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  reconcile(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('id') id: string,
+    @Param('runId') runId: string,
+    @Body() dto: ReconcileRunDto,
+  ) {
+    return this.workflows.reconcileRun(user.userId, id, runId, dto.action);
   }
 
   @Delete(':id/runs/:runId')

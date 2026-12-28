@@ -93,6 +93,11 @@ export class WorkflowRun {
    * from enqueueing duplicate recovery jobs for the same run. */
   @Prop({ type: ActionExecutionLeaseSchema })
   recoveryClaim?: ActionExecutionLease;
+
+  /** Atomic claim for run-level execution: owner/token + expiry + fencing. Prevents
+   * concurrent normal and recovery jobs from executing the same run simultaneously. */
+  @Prop({ type: ActionExecutionLeaseSchema })
+  executionClaim?: ActionExecutionLease;
 }
 
 export const WorkflowRunSchema = SchemaFactory.createForClass(WorkflowRun);

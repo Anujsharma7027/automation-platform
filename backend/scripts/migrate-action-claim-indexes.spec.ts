@@ -81,8 +81,8 @@ describe('migrate-action-claim-indexes (mocks, not real MongoDB)', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.duplicatesFound).toBe(false);
-    expect(result.created).toEqual(['ActionExecution.unique_run_step', 'WorkflowRun.unique_workflow_item']);
-    expect(result.verified).toEqual(['unique_run_step', 'unique_workflow_item']);
+    expect(result.created).toEqual(['ActionExecution.unique_run_step', 'WorkflowRun.unique_workflow_item', 'WorkflowRun.workflow_status_updated']);
+    expect(result.verified).toEqual(['unique_run_step', 'unique_workflow_item', 'workflow_status_updated']);
 
     // Both unique indexes created with the exact keys/options.
     expect(actionExecution.createIndex).toHaveBeenCalledWith({ runId: 1, stepId: 1 }, { unique: true, name: 'unique_run_step' });
@@ -104,10 +104,10 @@ describe('migrate-action-claim-indexes (mocks, not real MongoDB)', () => {
     const result = await runIndexMigration(asModels(actionExecution, workflowRun), { logger });
 
     expect(result.exitCode).toBe(0);
-    expect(result.created).toEqual([]);
-    expect(result.verified).toEqual(['unique_run_step', 'unique_workflow_item']);
+    expect(result.created).toEqual(['WorkflowRun.workflow_status_updated']);
+    expect(result.verified).toEqual(['unique_run_step', 'unique_workflow_item', 'workflow_status_updated']);
     expect(actionExecution.createIndex).not.toHaveBeenCalled();
-    expect(workflowRun.createIndex).not.toHaveBeenCalled();
+    expect(workflowRun.createIndex).toHaveBeenCalledWith({ status: 1, updatedAt: 1 }, { name: 'workflow_status_updated' });
   });
 
   it('aborts without deleting or modifying data when duplicates exist', async () => {
@@ -168,5 +168,86 @@ describe('migrate-action-claim-indexes (mocks, not real MongoDB)', () => {
     expect(workflowRun.createIndex).not.toHaveBeenCalled();
     const output = error.mock.calls.map((call) => call[0]).join('\n');
     expect(output).toContain('Refusing to drop or modify it');
+  });
+
+  it('creates workflow_status_updated performance index when missing', async () => {
+    const actionExecution = makeIndexModel([{ name: 'unique_run_step', key: { runId: 1, stepId: 1 }, unique: true }]);
+    const workflowRun = makeIndexModel([
+      { name: 'unique_workflow_item', key: { workflowId: 1, triggerItemId: 1 }, unique: true },
+    ]);
+    const { logger } = makeLogger();
+
+    const result = await runIndexMigration(asModels(actionExecution, workflowRun), { logger });
+
+    expect(result.exitCode).toBe(0);
+    expect(workflowRun.createIndex).toHaveBeenCalledWith(
+      { status: 1, updatedAt: 1 },
+      { name: 'workflow_status_updated' }
+    );
+    expect(actionExecution.createIndex).not.toHaveBeenCalledWith({ status: 1 }, expect.anything());
+  });
+
+  it('verifies existing workflow_status_updated index with correct key pattern', async () => {
+    const actionExecution = makeIndexModel([{ name: 'unique_run_step', key: { runId: 1, stepId: 1 }, unique: true }]);
+    const workflowRun = makeIndexModel([
+      { name: 'unique_workflow_item', key: { workflowId: 1, triggerItemId: 1 }, unique: true },
+      { name: 'workflow_status_updated', key: { status: 1, updatedAt: 1 }, unique: false },
+    ]);
+    const { logger } = makeLogger();
+
+    const result = await runIndexMigration(asModels(actionExecution, workflowRun), { logger, verifyOnly: true });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.verified).toContain('workflow_status_updated');
+  });
+
+  it('verifies workflow_status_updated fails when index is missing', async () => {
+    const actionExecution = makeIndexModel([{ name: 'unique_run_step', key: { runId: 1, stepId: 1 }, unique: true }]);
+    const workflowRun = makeIndexModel([
+      { name: 'unique_workflow_item', key: { workflowId: 1, triggerItemId: 1 }, unique: true },
+    ]);
+    const { logger, error } = makeLogger();
+
+    const result = await runIndexMigration(asModels(actionExecution, workflowRun), { logger, verifyOnly: true });
+
+    expect(result.exitCode).toBe(1);
+    const output = error.mock.calls.map((call) => call[0]).join('\n');
+    expect(output).toContain('Verification failed');
+    expect(output).toContain('{ status: 1, updatedAt: 1 }');
+  });
+
+  it('does not drop unrelated indexes when creating workflow_status_updated', async () => {
+    const actionExecution = makeIndexModel([
+      { name: 'unique_run_step', key: { runId: 1, stepId: 1 }, unique: true },
+      { name: 'unrelated_action_status', key: { status: 1 }, unique: false },
+    ]);
+    const workflowRun = makeIndexModel([
+      { name: 'unique_workflow_item', key: { workflowId: 1, triggerItemId: 1 }, unique: true },
+      { name: 'user_recent', key: { userId: 1, createdAt: -1 }, unique: false },
+    ]);
+    const { logger } = makeLogger();
+
+    const result = await runIndexMigration(asModels(actionExecution, workflowRun), { logger });
+
+    expect(result.exitCode).toBe(0);
+    const finalActionIndexes = await actionExecution.listIndexes();
+    expect(finalActionIndexes.some((i: IndexDoc) => i.name === 'unrelated_action_status')).toBe(true);
+    const finalRunIndexes = await workflowRun.listIndexes();
+    expect(finalRunIndexes.some((i: IndexDoc) => i.name === 'user_recent')).toBe(true);
+  });
+
+  it('refuses to create workflow_status_updated over conflicting non-unique index with same name but different keys', async () => {
+    const actionExecution = makeIndexModel([{ name: 'unique_run_step', key: { runId: 1, stepId: 1 }, unique: true }]);
+    const workflowRun = makeIndexModel([
+      { name: 'unique_workflow_item', key: { workflowId: 1, triggerItemId: 1 }, unique: true },
+      { name: 'workflow_status_updated', key: { status: 1 }, unique: false },
+    ]);
+    const { logger, error } = makeLogger();
+
+    const result = await runIndexMigration(asModels(actionExecution, workflowRun), { logger });
+
+    expect(result.exitCode).toBe(1);
+    const output = error.mock.calls.map((call) => call[0]).join('\n');
+    expect(output).toContain('Refusing to drop or modify existing index');
   });
 });

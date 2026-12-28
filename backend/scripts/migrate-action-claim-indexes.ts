@@ -11,6 +11,7 @@ interface IndexSpec {
 
 const ACTION_EXECUTION_SPEC: IndexSpec = { modelName: 'ActionExecution', keys: { runId: 1, stepId: 1 }, name: 'unique_run_step' };
 const WORKFLOW_RUN_SPEC: IndexSpec = { modelName: 'WorkflowRun', keys: { workflowId: 1, triggerItemId: 1 }, name: 'unique_workflow_item' };
+const WORKFLOW_RUN_STATUS_UPDATED_SPEC: IndexSpec = { modelName: 'WorkflowRun', keys: { status: 1, updatedAt: 1 }, name: 'workflow_status_updated' };
 
 export interface MigrationLogger {
   log(message: string): void;
@@ -133,6 +134,34 @@ export async function verifyUniqueIndex(model: Model<any>, spec: IndexSpec): Pro
   throw new MigrationError(`Verification failed for ${spec.modelName}: expected a unique index on ${formatKeys(spec.keys)}. ${detail}.`);
 }
 
+export async function ensureNonUniqueIndex(model: Model<any>, spec: IndexSpec): Promise<{ created: boolean; indexName: string }> {
+  const indexes = await model.listIndexes();
+  const existing = indexes.find((index) => sameKeyPattern(index.key as Record<string, unknown>, spec.keys));
+  if (existing) return { created: false, indexName: existing.name };
+
+  // Refuse to create over an index with the same name but different keys —
+  // that would require dropping/recreating, which we never do.
+  const sameName = indexes.find((index) => index.name === spec.name);
+  if (sameName) {
+    throw new MigrationError(`Refusing to drop or modify existing index "${spec.name}" on ${spec.modelName} with different key pattern.`);
+  }
+
+  try {
+    const creator = model as unknown as { createIndex(keys: Record<string, number>, options: Record<string, unknown>): Promise<unknown> };
+    await creator.createIndex(spec.keys, { name: spec.name });
+    return { created: true, indexName: spec.name };
+  } catch (error) {
+    throw new MigrationError(`Failed to create index "${spec.name}" on ${spec.modelName}: ${describeError(error)}`);
+  }
+}
+
+export async function verifyNonUniqueIndex(model: Model<any>, spec: IndexSpec): Promise<string> {
+  const indexes = await model.listIndexes();
+  const existing = indexes.find((index) => sameKeyPattern(index.key as Record<string, unknown>, spec.keys));
+  if (existing) return existing.name;
+  throw new MigrationError(`Verification failed for ${spec.modelName}: expected an index on ${formatKeys(spec.keys)}. No index with these keys exists.`);
+}
+
 const defaultLogger: MigrationLogger = {
   log: (message) => process.stdout.write(`${message}\n`),
   warn: (message) => process.stderr.write(`WARN: ${message}\n`),
@@ -177,39 +206,44 @@ export async function runIndexMigration(
     try {
       verified.push(await verifyUniqueIndex(actionExecution, ACTION_EXECUTION_SPEC));
       verified.push(await verifyUniqueIndex(workflowRun, WORKFLOW_RUN_SPEC));
+      verified.push(await verifyNonUniqueIndex(workflowRun, WORKFLOW_RUN_STATUS_UPDATED_SPEC));
     } catch (error) {
       logger.error(`Verification failed: ${describeError(error)}`);
       return { exitCode: 1, duplicatesFound: false, created: [], verified: [] };
     }
-    logger.log(`Verified unique indexes: ${verified.join(', ')}`);
+    logger.log(`Verified indexes: ${verified.join(', ')}`);
     return { exitCode: 0, duplicatesFound: false, created: [], verified };
   }
 
-  // 2. Create only the two missing unique indexes via the Model API. Never
-  // syncIndexes()/createIndexes(): those would drop/alter unrelated indexes.
+  // 2. Create only the missing unique indexes and the performance index via the
+  // Model API. Never syncIndexes()/createIndexes(): those would drop/alter
+  // unrelated indexes.
   const created: string[] = [];
   try {
     const action = await ensureUniqueIndex(actionExecution, ACTION_EXECUTION_SPEC);
     if (action.created) created.push(`ActionExecution.${action.indexName}`);
     const run = await ensureUniqueIndex(workflowRun, WORKFLOW_RUN_SPEC);
     if (run.created) created.push(`WorkflowRun.${run.indexName}`);
+    const status = await ensureNonUniqueIndex(workflowRun, WORKFLOW_RUN_STATUS_UPDATED_SPEC);
+    if (status.created) created.push(`WorkflowRun.${status.indexName}`);
   } catch (error) {
     logger.error(`Index creation failed: ${describeError(error)}`);
     return { exitCode: 1, duplicatesFound: false, created, verified: [] };
   }
 
-  // 3. Verify each index exists with the expected keys and unique: true.
+  // 3. Verify each index exists with the expected keys and correct uniqueness.
   const verified: string[] = [];
   try {
     verified.push(await verifyUniqueIndex(actionExecution, ACTION_EXECUTION_SPEC));
     verified.push(await verifyUniqueIndex(workflowRun, WORKFLOW_RUN_SPEC));
+    verified.push(await verifyNonUniqueIndex(workflowRun, WORKFLOW_RUN_STATUS_UPDATED_SPEC));
   } catch (error) {
     logger.error(`Verification failed after creation: ${describeError(error)}`);
     return { exitCode: 1, duplicatesFound: false, created, verified: [] };
   }
 
-  logger.log(created.length > 0 ? `Created missing indexes: ${created.join(', ')}` : 'All required unique indexes already present.');
-  logger.log(`Verified unique indexes: ${verified.join(', ')}`);
+  logger.log(created.length > 0 ? `Created missing indexes: ${created.join(', ')}` : 'All required indexes already present.');
+  logger.log(`Verified indexes: ${verified.join(', ')}`);
   return { exitCode: 0, duplicatesFound: false, created, verified };
 }
 

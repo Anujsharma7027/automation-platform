@@ -19,7 +19,7 @@ export function extractGoogleId(value: unknown, label: string): string {
   const text = String(value ?? '').trim();
   const fromUrl = /\/d\/(?!e\/)([a-zA-Z0-9_-]{10,})/.exec(text)?.[1];
   const id = fromUrl ?? text;
-  if (!/^[a-zA-Z0-9_-]{10,}$/.test(id)) throw new PermanentIntegrationError(`${label} is not a valid id or URL`);
+  if (!/^[a-zA-Z0-9_-]{10,}$/.test(id)) throw new PermanentIntegrationError(`${label} is not a valid id or URL`, undefined, 'pre_dispatch');
   return id;
 }
 

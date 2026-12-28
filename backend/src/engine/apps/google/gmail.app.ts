@@ -126,7 +126,7 @@ export const gmailApp: AppDefinition = {
       ],
       sample: { id: '18c1f0b', thread_id: '18c1f0b', label_ids: ['SENT'] },
       async run(context) {
-        if (!String(context.input.to ?? '').includes('@')) throw new PermanentIntegrationError('"To" must contain at least one email address');
+        if (!String(context.input.to ?? '').includes('@')) throw new PermanentIntegrationError('"To" must contain at least one email address', undefined, 'pre_dispatch');
         const sent = await authorizedRequest<{ id: string; threadId: string; labelIds?: string[] }>(context.auth, `${API}/messages/send`, {
           method: 'POST', json: { raw: buildMime(context.input) },
         });

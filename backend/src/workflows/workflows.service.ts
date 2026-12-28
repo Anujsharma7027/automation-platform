@@ -197,6 +197,13 @@ export class WorkflowsService {
     return run ? presentRun(run) : null;
   }
 
+  /** Reconciles a blocked run by marking it failed or resetting the blocked step for retry. */
+  async reconcileRun(userId: string, id: string, runId: string, action: 'mark_failed' | 'retry_step') {
+    if (!isValidObjectId(id) || !isValidObjectId(runId)) throw new NotFoundException('Run not found');
+    const updated = await this.engine.reconcileBlockedRun(userId, id, runId, action);
+    return presentRun(updated);
+  }
+
   /** Deletes one finished run from history. Works for runs of deleted workflows too, since ownership is checked on the run. */
   async removeRun(userId: string, id: string, runId: string) {
     if (!isValidObjectId(id) || !isValidObjectId(runId)) throw new NotFoundException('Run not found');

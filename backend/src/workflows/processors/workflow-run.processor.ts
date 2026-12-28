@@ -10,6 +10,6 @@ export class WorkflowRunProcessor extends WorkerHost {
   }
 
   async process(job: Job<WorkflowRunJob>): Promise<void> {
-    await this.engine.executeRun(job.data.runId, job.attemptsMade, job.opts.attempts ?? 1);
+    await this.engine.executeRun(job.data.runId, job.attemptsMade, job.opts.attempts ?? 1, job.data.recoveryToken);
   }
 }

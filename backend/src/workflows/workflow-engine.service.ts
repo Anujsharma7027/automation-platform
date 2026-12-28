@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
 import { Model, Types, UpdateQuery } from 'mongoose';
@@ -33,6 +33,8 @@ const CLAIM_TTL_MS = 2 * 60 * 1000;
 const MAX_RECOVERY_ATTEMPTS = 3;
 /** How long a recovery claim remains valid before another worker can reclaim it. */
 const RECOVERY_CLAIM_TTL_MS = 5 * 60 * 1000;
+/** How long a run-level execution claim remains valid before it is considered stale. */
+const RUN_EXECUTION_LEASE_MS = 5 * 60 * 1000;
 
 export function toStepRef(step: WorkflowStep): StepRef {
   return { app: step.app, operation: step.operation, connectionId: step.connectionId?.toString(), input: step.input ?? {} };
@@ -226,6 +228,57 @@ export class WorkflowEngine {
     ).exec();
   }
 
+  /**
+   * Atomically claims the run-level execution lease. Both normal and recovery
+   * jobs compete for the same lease, so only one worker executes a run at a time.
+   * Returns the claimed execution claim document or null if the lease is held
+   * by another worker or the run is terminal.
+   */
+  private async claimRunExecution(runId: Types.ObjectId, ownerToken: string, claimExpiry: Date): Promise<{ executionClaim?: { fence: number } } | null> {
+    const result = await this.runs.findOneAndUpdate(
+      {
+        _id: runId,
+        status: { $nin: ['succeeded', 'failed', 'blocked'] },
+        $or: [
+          { executionClaim: { $exists: false } },
+          { executionClaim: null },
+          { 'executionClaim.until': { $lte: new Date() } },
+          { 'executionClaim.until': { $not: { $type: 'date' } } },
+          { 'executionClaim.owner': ownerToken },
+        ],
+      },
+      [
+        { $set: { 'executionClaim.fence': { $add: [{ $ifNull: ['$executionClaim.fence', 0] }, 1] } } },
+        { $set: { 'executionClaim.owner': ownerToken, 'executionClaim.until': claimExpiry } },
+      ],
+      { returnDocument: 'after' },
+    ).exec();
+    return result ?? null;
+  }
+
+  /** Renews the run-level execution lease. Only the current owner with the matching
+   * fencing token can extend, and only while the lease is still unexpired. */
+  private async renewRunExecution(runId: Types.ObjectId, ownerToken: string, fence: number): Promise<void> {
+    await this.runs.findOneAndUpdate(
+      {
+        _id: runId,
+        'executionClaim.owner': ownerToken,
+        'executionClaim.fence': fence,
+        'executionClaim.until': { $gt: new Date() },
+      },
+      { $set: { 'executionClaim.until': new Date(Date.now() + RUN_EXECUTION_LEASE_MS) } },
+    ).exec();
+  }
+
+  /** Releases the run-level execution lease only when the stored ownership token
+   * and fencing token match. A stale worker cannot release another worker's lease. */
+  private async releaseRunExecution(runId: Types.ObjectId, ownerToken: string, fence: number): Promise<void> {
+    await this.runs.updateOne(
+      { _id: runId, 'executionClaim.owner': ownerToken, 'executionClaim.fence': fence },
+      { $unset: { executionClaim: '' } },
+    ).exec();
+  }
+
   /** Creates a durable run (idempotent per trigger item) and enqueues it. */
   async createRun(workflow: WorkflowDocument, item: TriggerItem, manual: boolean): Promise<WorkflowRunDocument | null> {
     let run: WorkflowRunDocument;
@@ -249,11 +302,73 @@ export class WorkflowEngine {
     return run;
   }
 
-  async executeRun(runId: string, attemptsMade: number, maxAttempts: number): Promise<void> {
-    const run = await this.runs.findById(runId).exec();
-    if (!run || run.status === 'succeeded' || run.status === 'failed' || run.status === 'blocked') return;
+  async executeRun(runId: string, attemptsMade: number, maxAttempts: number, recoveryToken?: string): Promise<void> {
+    const runObjectId = new Types.ObjectId(runId);
+    const ownerToken = randomUUID();
+    const claimExpiry = new Date(Date.now() + RUN_EXECUTION_LEASE_MS);
 
-    const scope: TemplateScope = { trigger: run.triggerData ?? {}, steps: {} };
+    // Recovery jobs must prove their recovery token is still current before
+    // competing for the run-level execution lease. A stale recovery job is
+    // rejected immediately — no dispatch, no state mutation.
+    if (recoveryToken) {
+      const recoveryValid = await this.runs.findOne({
+        _id: runObjectId,
+        'recoveryClaim.owner': recoveryToken,
+        'recoveryClaim.until': { $gt: new Date() },
+        status: 'running',
+      }).lean().exec();
+      if (!recoveryValid) {
+        this.logger.warn(`Run ${runId} recovery job rejected: recovery claim expired or changed`);
+        return;
+      }
+    }
+
+    // Atomically claim the run-level execution lease. Both normal and recovery
+    // jobs compete for the same lease, so only one worker executes a run at a time.
+    const executionClaim = await this.claimRunExecution(runObjectId, ownerToken, claimExpiry);
+    if (!executionClaim) {
+      this.logger.warn(`Run ${runId} execution claim lost: another worker holds the lease`);
+      return;
+    }
+
+    // Track the fencing token for conditional release and renewal.
+    const executionFence = executionClaim.executionClaim?.fence ?? 1;
+
+    const run = await this.runs.findById(runId).exec();
+    if (!run || run.status === 'succeeded' || run.status === 'failed' || run.status === 'blocked') {
+      await this.releaseRunExecution(runObjectId, ownerToken, executionFence);
+      return;
+    }
+
+    // Renew the execution lease periodically during long-running execution so a
+    // slow worker does not lose the lease mid-execution.
+    let renewalTimer: NodeJS.Timeout | null = null;
+    let renewing = false;
+    let executionLeaseLost = false;
+    const renewExecutionLease = async () => {
+      if (renewing) return;
+      renewing = true;
+      try {
+        const renewed = await this.runs.findOneAndUpdate(
+          {
+            _id: runObjectId,
+            'executionClaim.owner': ownerToken,
+            'executionClaim.fence': executionFence,
+            'executionClaim.until': { $gt: new Date() },
+          },
+          { $set: { 'executionClaim.until': new Date(Date.now() + RUN_EXECUTION_LEASE_MS) } },
+        ).exec();
+        if (!renewed) executionLeaseLost = true;
+      } catch {
+        executionLeaseLost = true;
+      } finally {
+        renewing = false;
+      }
+    };
+    renewalTimer = setInterval(renewExecutionLease, RUN_EXECUTION_LEASE_MS / 2);
+
+    try {
+      const scope: TemplateScope = { trigger: run.triggerData ?? {}, steps: {} };
 
     for (const [index, record] of run.steps.entries()) {
       if (record?.status === 'succeeded') {
@@ -284,6 +399,10 @@ export class WorkflowEngine {
     }).exec();
 
     for (let index = firstExecutableIndex; index < run.definition.length; index++) {
+      if (executionLeaseLost) {
+        this.logger.warn(`Run ${run.id} execution lease lost before step ${run.definition[index].id}; stopping`);
+        return;
+      }
       if (run.steps[index]?.status === 'succeeded') continue;
       const step = run.definition[index];
       const path = `steps.${index}`;
@@ -437,8 +556,18 @@ export class WorkflowEngine {
       }
     }
 
+    if (executionLeaseLost) {
+      this.logger.warn(`Run ${run.id} execution lease lost before updating workflow lastRunAt; stopping`);
+      return;
+    }
     const finishedAt = new Date();
     await this.workflows.updateOne({ _id: run.workflowId }, { $set: { lastRunAt: finishedAt } }).exec();
+    } finally {
+      if (renewalTimer) clearInterval(renewalTimer);
+      if (!executionLeaseLost) {
+        await this.releaseRunExecution(runObjectId, ownerToken, executionFence);
+      }
+    }
   }
 
   /** Atomically claims exclusive permission to dispatch a logical action.
@@ -551,7 +680,7 @@ export class WorkflowEngine {
             },
           },
         ],
-        { upsert: true, new: true, updatePipeline: true },
+        { new: true, updatePipeline: true },
       ).exec();
     } catch (error) {
       this.logger.error(`ActionExecution success instrumentation failed for run ${runId} step ${stepId}: ${errorMessage(error)}`);
@@ -611,7 +740,7 @@ export class WorkflowEngine {
             },
           },
         ],
-        { upsert: true, new: true, updatePipeline: true },
+        { new: true, updatePipeline: true },
       ).exec();
     } catch (error) {
       this.logger.error(`ActionExecution error instrumentation failed for run ${runId} step ${stepId}: ${errorMessage(error)}`);
@@ -685,6 +814,118 @@ export class WorkflowEngine {
     }
   }
 
+  /**
+   * Manually resolves a `blocked` run whose step had an ambiguous outcome or exhausted recovery.
+   * - `mark_failed`: marks the blocked step/run failed and skips remaining pending steps.
+   * - `retry_step`: resets the blocked step and its ActionExecution to `pending`, requeues the run,
+   *   and preserves every previously succeeded step without redispatching them.
+   */
+  async reconcileBlockedRun(
+    userId: string,
+    workflowId: string,
+    runId: string,
+    action: 'mark_failed' | 'retry_step',
+  ): Promise<WorkflowRunDocument> {
+    const owner = new Types.ObjectId(userId);
+    const wfId = new Types.ObjectId(workflowId);
+    const runObjectId = new Types.ObjectId(runId);
+    const existing = await this.runs.findOne({ _id: runObjectId, workflowId: wfId, userId: owner }).exec();
+    if (!existing) throw new NotFoundException('Run not found');
+    if (existing.status !== 'blocked') {
+      throw new ConflictException(`Run is "${existing.status}", not "blocked". Only blocked runs can be reconciled.`);
+    }
+
+    const blockedIndex = existing.steps.findIndex((step) => step?.status === 'blocked');
+    const targetIndex = blockedIndex >= 0
+      ? blockedIndex
+      : existing.steps.findIndex((step) => step?.status !== 'succeeded');
+    const targetStep = targetIndex >= 0 ? existing.definition[targetIndex] : undefined;
+    const now = new Date();
+
+    if (action === 'mark_failed') {
+      const updates: Record<string, unknown> = {
+        status: 'failed',
+        error: existing.error
+          ? `Manually marked failed: ${existing.error}`.slice(0, 1000)
+          : 'Manually marked failed after ambiguous outcome',
+        finishedAt: now,
+      };
+      if (targetIndex >= 0) {
+        updates[`steps.${targetIndex}.status`] = 'failed';
+        updates[`steps.${targetIndex}.finishedAt`] = now;
+        for (let i = targetIndex + 1; i < existing.definition.length; i++) {
+          if (existing.steps[i]?.status !== 'succeeded') {
+            updates[`steps.${i}.status`] = 'skipped';
+          }
+        }
+      }
+      const updated = await this.runs.findOneAndUpdate(
+        { _id: runObjectId, workflowId: wfId, userId: owner, status: 'blocked' },
+        { $set: updates, $unset: { recoveryClaim: '', executionClaim: '' } },
+        { returnDocument: 'after' },
+      ).exec();
+      if (!updated) throw new ConflictException('Run is no longer blocked.');
+
+      if (targetStep) {
+        await this.actionExecutions.updateOne(
+          { runId: runObjectId, stepId: targetStep.id, state: { $in: ['outcome_unknown', 'executing', 'pending'] } },
+          {
+            $set: {
+              state: 'failed',
+              reconcile: { status: 'resolved', method: 'manual_mark_failed', resolvedAt: now, attempts: 1, lastCheckedAt: now },
+            },
+            $unset: { lease: '' },
+          },
+        ).exec();
+      }
+      await this.workflows.updateOne({ _id: wfId }, { $set: { lastRunAt: now } }).exec();
+      return updated;
+    }
+
+    // `retry_step`: reset the blocked ActionExecution and WorkflowRun atomically, then enqueue.
+    const updates: Record<string, unknown> = {
+      status: 'queued',
+      recoveryAttempts: 0,
+    };
+    if (targetIndex >= 0) {
+      updates[`steps.${targetIndex}.status`] = 'pending';
+    }
+    const unset: Record<string, string> = {
+      error: '',
+      finishedAt: '',
+      recoveryClaim: '',
+      executionClaim: '',
+    };
+    if (targetIndex >= 0) {
+      unset[`steps.${targetIndex}.error`] = '';
+      unset[`steps.${targetIndex}.finishedAt`] = '';
+    }
+
+    const updated = await this.runs.findOneAndUpdate(
+      { _id: runObjectId, workflowId: wfId, userId: owner, status: 'blocked' },
+      { $set: updates, $unset: unset },
+      { returnDocument: 'after' },
+    ).exec();
+    if (!updated) throw new ConflictException('Run is no longer blocked.');
+
+    if (targetStep) {
+      await this.actionExecutions.updateOne(
+        { runId: runObjectId, stepId: targetStep.id, state: { $ne: 'succeeded' } },
+        {
+          $set: {
+            state: 'pending',
+            reconcile: { status: 'resolved', method: 'manual_retry', resolvedAt: now, attempts: 1, lastCheckedAt: now },
+          },
+          $unset: { lease: '', dispatchMayHaveStartedAt: '', error: '' },
+        },
+      ).exec();
+    }
+
+    const jobId = `run-${runId}-reconcile-${randomUUID()}`;
+    await this.runQueue.add('run', { runId }, { jobId });
+    return updated;
+  }
+
   private async enqueue(runId: string) {
     // Deterministic job id: BullMQ ignores duplicates while the job exists.
     await this.runQueue.add('run', { runId }, { jobId: `run-${runId}` });
@@ -709,7 +950,7 @@ export class WorkflowEngine {
       status: 'running',
       updatedAt: { $lt: new Date(now - STUCK_RUN_MS) },
     })
-      .select('_id status definition steps updatedAt recoveryAttempts')
+      .select('_id workflowId status definition steps updatedAt recoveryAttempts')
       .limit(MAX_RECOVERY_BATCH)
       .lean()
       .exec();
@@ -823,44 +1064,66 @@ export class WorkflowEngine {
   }
 
   /**
-   * Schedule a durable recovery job for a stuck running run. Uses a fresh,
-   * unique BullMQ job ID (distinguishable from ordinary execution jobs) and
-   * tracks recovery attempts in MongoDB. Never dispatches a provider action
-   * itself — the enqueued job enters executeRun, which safely resumes from
-   * succeeded ActionExecution records without redispatching.
+   * Schedule a durable recovery job for a stuck running run. Uses a stable,
+     * unique BullMQ job ID (distinguishable from ordinary execution jobs) and
+     * tracks recovery attempts in MongoDB atomically. The queue job is inserted
+   * before the attempt counter is incremented, so a failed insertion never
+   * consumes a recovery attempt. Never dispatches a provider action itself —
+   * the enqueued job enters executeRun, which safely resumes from succeeded
+   * ActionExecution records without redispatching.
    */
   async recoverRun(run: { _id: Types.ObjectId; id?: string; status: string; recoveryAttempts?: number }): Promise<void> {
     if (run.status !== 'running') return;
 
     const owner = randomUUID();
     const until = new Date(Date.now() + RECOVERY_CLAIM_TTL_MS);
+    // Stable job identity per recovery owner: repeated calls by the same owner
+    // produce the same jobId (BullMQ dedup), and BullMQ retries reuse it.
+    const jobId = `run-${run.id ?? run._id.toString()}-recover-${owner}`;
 
     const claimed = await this.claimRecovery(run._id, owner, until);
     if (!claimed) return; // Another worker owns recovery for this run.
 
     try {
-      const attempts = (run.recoveryAttempts ?? 0) + 1;
-
-      if (attempts > MAX_RECOVERY_ATTEMPTS) {
-        // Exhausted: mark blocked with diagnostic reason, release claim.
+      // Check current attempts before enqueueing. If already at max, mark blocked
+      // without consuming a queue slot or incrementing.
+      const current = await this.runs.findById(run._id).lean().exec();
+      if (current && (current.recoveryAttempts ?? 0) >= MAX_RECOVERY_ATTEMPTS) {
         await this.runs.updateOne({ _id: run._id, status: 'running', 'recoveryClaim.owner': owner }, {
-          $set: { status: 'blocked', error: `Recovery attempts exhausted (${attempts}); requires manual reconciliation`, finishedAt: new Date() },
+          $set: { status: 'blocked', error: `Recovery attempts exhausted (${current.recoveryAttempts}); requires manual reconciliation`, finishedAt: new Date() },
           $unset: { recoveryClaim: '' },
         }).exec();
         return;
       }
 
-      // Increment attempts and attach job id to the claim. The claim stays
-      // until TTL expiry to prevent duplicate enqueues while the BullMQ job
-      // is in flight.
-      const jobId = `run-${run.id ?? run._id.toString()}-recover-${randomUUID()}`;
-      await this.runs.updateOne({ _id: run._id, status: 'running', 'recoveryClaim.owner': owner }, {
-        $set: { recoveryAttempts: attempts, 'recoveryClaim.jobId': jobId },
-      }).exec();
+      // Insert the queue job first. If this fails, no recovery attempt is
+      // consumed — the claim can be reclaimed after TTL expiry.
+      await this.runQueue.add('run', { runId: run._id.toString(), recoveryToken: owner }, { jobId });
 
-      // Fresh, unique job ID: BullMQ treats this as a new executable job even
-      // if an earlier deterministic run-${runId} job is still retained as failed.
-      await this.runQueue.add('run', { runId: run._id.toString() }, { jobId });
+      // Atomically increment attempts and enforce max. Only one worker holds
+      // the recovery claim at a time, so this $inc is effectively serialized.
+      const result = await this.runs.findOneAndUpdate(
+        {
+          _id: run._id,
+          status: 'running',
+          'recoveryClaim.owner': owner,
+          recoveryAttempts: { $lt: MAX_RECOVERY_ATTEMPTS },
+        },
+        { $inc: { recoveryAttempts: 1 }, $set: { 'recoveryClaim.jobId': jobId } },
+        { returnDocument: 'after' },
+      ).exec();
+
+      if (!result) {
+        // Attempts reached max between our check and increment — mark blocked.
+        const updated = await this.runs.findById(run._id).lean().exec();
+        if (updated && updated.status === 'running' && (updated.recoveryAttempts ?? 0) >= MAX_RECOVERY_ATTEMPTS) {
+          await this.runs.updateOne({ _id: run._id, status: 'running', 'recoveryClaim.owner': owner }, {
+            $set: { status: 'blocked', error: `Recovery attempts exhausted (${updated.recoveryAttempts}); requires manual reconciliation`, finishedAt: new Date() },
+            $unset: { recoveryClaim: '' },
+          }).exec();
+        }
+        return;
+      }
     } catch (error) {
       // Release the claim so another worker can retry recovery scheduling.
       await this.runs.updateOne({ _id: run._id, 'recoveryClaim.owner': owner }, {

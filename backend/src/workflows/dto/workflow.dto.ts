@@ -127,6 +127,11 @@ export class RunHistoryDto {
   limit?: number;
 }
 
+export class ReconcileRunDto {
+  @IsIn(['mark_failed', 'retry_step'])
+  action!: 'mark_failed' | 'retry_step';
+}
+
 export class ListRunsDto {
   @IsOptional()
   @Type(() => Number)

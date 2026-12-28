@@ -16,7 +16,7 @@ export interface StepRef {
 const NO_AUTH: AuthContext = {
   connectionId: '',
   accountEmail: '',
-  getAccessToken: () => Promise.reject(new PermanentIntegrationError('This app does not use an account')),
+  getAccessToken: () => Promise.reject(new PermanentIntegrationError('This app does not use an account', undefined, 'pre_dispatch')),
 };
 
 /** The only place that invokes app code. Used by the HTTP API (tests) and the workers. */
@@ -28,13 +28,13 @@ export class StepRunner {
 
   async authFor(userId: string, app: AppDefinition, connectionId?: string | null): Promise<AuthContext> {
     if (app.auth.type === 'none') return NO_AUTH;
-    if (!connectionId) throw new AuthRequiredError(`Choose a ${app.name} account for this step.`);
+    if (!connectionId) throw new AuthRequiredError(`Choose a ${app.name} account for this step.`, undefined, 'pre_dispatch');
     return this.connections.createAuthContext(userId, connectionId, app.auth.provider, app.auth.scopes);
   }
 
   async poll(userId: string, step: StepRef, isSeen?: (id: string) => boolean): Promise<TriggerItem[]> {
     const { app, trigger } = this.registry.getTrigger(step.app, step.operation);
-    if (trigger.type !== 'polling') throw new PermanentIntegrationError(`${trigger.name} is not a polling trigger`);
+    if (trigger.type !== 'polling') throw new PermanentIntegrationError(`${trigger.name} is not a polling trigger`, undefined, 'pre_dispatch');
     const auth = await this.authFor(userId, app, step.connectionId);
     const input = coerceInput(trigger.inputFields, step.input ?? {});
     const items = await trigger.poll({ auth, input, logger: this.stepLogger(app.key, trigger.key), idempotencyKey: 'poll', isSeen });
@@ -52,7 +52,7 @@ export class StepRunner {
   async loadOptions(userId: string, appKey: string, loaderKey: string, connectionId: string | undefined, input: Record<string, unknown>): Promise<FieldOption[]> {
     const app = this.registry.getApp(appKey);
     const loader = app.optionLoaders?.[loaderKey];
-    if (!loader) throw new PermanentIntegrationError('Unknown option list');
+    if (!loader) throw new PermanentIntegrationError('Unknown option list', undefined, 'pre_dispatch');
     const auth = await this.authFor(userId, app, connectionId);
     return (await loader({ auth, input, logger: this.stepLogger(app.key, loaderKey) })).slice(0, 500);
   }
