@@ -35,7 +35,7 @@ export function coerceInput(fields: FieldDefinition[], raw: Record<string, unkno
     let value = raw[field.key];
     if (isEmpty(value)) value = field.default;
     if (isEmpty(value)) {
-      if (field.required) throw new PermanentIntegrationError(`"${field.label}" is empty after mapping`);
+      if (field.required) throw new PermanentIntegrationError(`"${field.label}" is empty after mapping`, undefined, 'pre_dispatch');
       continue;
     }
     result[field.key] = coerce(field, value);
@@ -47,7 +47,7 @@ function coerce(field: FieldDefinition, value: unknown): unknown {
   switch (field.type) {
     case 'number': {
       const number = typeof value === 'number' ? value : Number(String(value).trim());
-      if (!Number.isFinite(number)) throw new PermanentIntegrationError(`"${field.label}" must be a number`);
+      if (!Number.isFinite(number)) throw new PermanentIntegrationError(`"${field.label}" must be a number`, undefined, 'pre_dispatch');
       return number;
     }
     case 'boolean':
@@ -61,17 +61,17 @@ function coerce(field: FieldDefinition, value: unknown): unknown {
       try {
         return JSON.parse(value) as unknown;
       } catch {
-        throw new PermanentIntegrationError(`"${field.label}" must be valid JSON`);
+        throw new PermanentIntegrationError(`"${field.label}" must be valid JSON`, undefined, 'pre_dispatch');
       }
     case 'datetime': {
       const date = new Date(String(value));
-      if (Number.isNaN(date.getTime())) throw new PermanentIntegrationError(`"${field.label}" must be a date/time`);
+      if (Number.isNaN(date.getTime())) throw new PermanentIntegrationError(`"${field.label}" must be a date/time`, undefined, 'pre_dispatch');
       return date.toISOString();
     }
     case 'email': {
       const text = String(value).trim();
       if (!/^[^\s@]+@[^\s@]+$/.test(text.replace(/^.*<(.+)>$/, '$1'))) {
-        throw new PermanentIntegrationError(`"${field.label}" must be an email address`);
+        throw new PermanentIntegrationError(`"${field.label}" must be an email address`, undefined, 'pre_dispatch');
       }
       return text;
     }

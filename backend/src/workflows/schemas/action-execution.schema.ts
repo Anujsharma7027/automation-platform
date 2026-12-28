@@ -21,6 +21,10 @@ export class ActionExecutionLease {
   /** Fencing value; guards terminal writes against stale workers. */
   @Prop({ default: 0 })
   fence!: number;
+
+  /** Optional BullMQ job id associated with this claim (used by recoveryClaim). */
+  @Prop()
+  jobId?: string;
 }
 export const ActionExecutionLeaseSchema = SchemaFactory.createForClass(ActionExecutionLease);
 

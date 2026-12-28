@@ -64,4 +64,33 @@ describe('WorkflowsService run reads', () => {
     await expect(service.getRunStatus(USER_ID, 'bad-id', RUN_ID)).rejects.toBeInstanceOf(NotFoundException);
     expect(runs.findOne).not.toHaveBeenCalled();
   });
+
+  it('delegates reconcileRun to WorkflowEngine and rejects malformed ids', async () => {
+    const reconcileBlockedRun = jest.fn().mockResolvedValue({
+      _id: new Types.ObjectId(RUN_ID),
+      workflowId: new Types.ObjectId(WORKFLOW_ID),
+      status: 'queued',
+      steps: [],
+      createdAt: new Date(),
+    });
+    const service = new WorkflowsService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { reconcileBlockedRun } as never,
+      {} as never,
+    );
+
+    await expect(service.reconcileRun(USER_ID, 'bad-id', RUN_ID, 'retry_step')).rejects.toBeInstanceOf(NotFoundException);
+    expect(reconcileBlockedRun).not.toHaveBeenCalled();
+
+    await expect(service.reconcileRun(USER_ID, WORKFLOW_ID, RUN_ID, 'retry_step')).resolves.toMatchObject({
+      id: RUN_ID,
+      workflowId: WORKFLOW_ID,
+      status: 'queued',
+    });
+    expect(reconcileBlockedRun).toHaveBeenCalledWith(USER_ID, WORKFLOW_ID, RUN_ID, 'retry_step');
+  });
 });

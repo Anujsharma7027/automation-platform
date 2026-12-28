@@ -111,7 +111,7 @@ export function buildSheetColumns(headerRow: unknown[]): SheetColumn[] {
 
 function range(sheetName: unknown, cells = ''): string {
   const name = String(sheetName ?? '').trim();
-  if (!name) throw new PermanentIntegrationError('Worksheet is required');
+  if (!name) throw new PermanentIntegrationError('Worksheet is required', undefined, 'pre_dispatch');
   return encodeURIComponent(`'${name.replace(/'/g, "''")}'${cells ? `!${cells}` : ''}`);
 }
 
@@ -122,13 +122,15 @@ function mapSheetsError(error: unknown, contextLabel: 'spreadsheet' | 'worksheet
         contextLabel === 'spreadsheet'
           ? 'Spreadsheet not found or was deleted.'
           : 'Spreadsheet or worksheet not found.',
+        undefined,
+        error.executionCertainty,
       );
     }
     if (/\b400\b.*Unable to parse range/i.test(error.message)) {
-      throw new PermanentIntegrationError('Worksheet not found. It may have been renamed or deleted.');
+      throw new PermanentIntegrationError('Worksheet not found. It may have been renamed or deleted.', undefined, error.executionCertainty);
     }
     if (/\b403\b/i.test(error.message)) {
-      throw new PermanentIntegrationError(`You do not have permission to access this ${contextLabel}.`);
+      throw new PermanentIntegrationError(`You do not have permission to access this ${contextLabel}.`, undefined, error.executionCertainty);
     }
   }
   throw error;
@@ -314,11 +316,11 @@ function rowObject(headers: string[], row: string[], rowNumber: number): Record<
 async function toRow(context: StepContext, timeZone?: string): Promise<(string | number | boolean)[]> {
   const values = context.input.values;
   if (Array.isArray(values)) return values.map((value) => formatCellValue(value, timeZone));
-  if (!values || typeof values !== 'object') throw new PermanentIntegrationError('Row values must be a JSON object or array');
+  if (!values || typeof values !== 'object') throw new PermanentIntegrationError('Row values must be a JSON object or array', undefined, 'pre_dispatch');
   const [headerRow = []] = await readValues(context.auth, context.input.spreadsheetId, context.input.sheetName, '1:1');
   const columns = buildSheetColumns(headerRow);
   if (!columns.length) {
-    throw new PermanentIntegrationError('Selected worksheet has no column headers in row 1.');
+    throw new PermanentIntegrationError('Selected worksheet has no column headers in row 1.', undefined, 'pre_dispatch');
   }
 
   const entries = values as Record<string, unknown>;
@@ -331,7 +333,7 @@ async function toRow(context: StepContext, timeZone?: string): Promise<(string |
     .filter(([key, val]) => !knownKeys.has(key) && val !== undefined && val !== null && String(val) !== '')
     .map(([key]) => key);
   if (unknown.length) {
-    throw new PermanentIntegrationError(`Columns not found in header row: ${unknown.join(', ')}`);
+    throw new PermanentIntegrationError(`Columns not found in header row: ${unknown.join(', ')}`, undefined, 'pre_dispatch');
   }
 
   return columns.map((column) => {
@@ -474,7 +476,7 @@ export const sheetsApp: AppDefinition = {
       async run(context) {
         const id = extractGoogleId(context.input.spreadsheetId, 'Spreadsheet');
         const rowNumber = Number(context.input.rowNumber);
-        if (!Number.isInteger(rowNumber) || rowNumber < 1) throw new PermanentIntegrationError('Row number must be a positive integer');
+        if (!Number.isInteger(rowNumber) || rowNumber < 1) throw new PermanentIntegrationError('Row number must be a positive integer', undefined, 'pre_dispatch');
         const row = await toRow(context);
         try {
           const result = await authorizedRequest<{ updatedRange?: string; updatedCells?: number }>(

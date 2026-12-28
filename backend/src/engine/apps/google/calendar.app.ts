@@ -93,7 +93,7 @@ export const calendarApp: AppDefinition = {
       sample: { id: 'tv0abc', summary: 'Kick-off', start: '2025-01-02T10:00:00Z', end: '2025-01-02T11:00:00Z', html_link: 'https://calendar.google.com/…' },
       async run(context) {
         const input = context.input;
-        if (new Date(String(input.end)) <= new Date(String(input.start))) throw new PermanentIntegrationError('End must be after start');
+        if (new Date(String(input.end)) <= new Date(String(input.start))) throw new PermanentIntegrationError('End must be after start', undefined, 'pre_dispatch');
         const calendarId = encodeURIComponent(String(input.calendarId || 'primary'));
         const id = eventIdFor(context.idempotencyKey);
         const timeZone = input.timeZone ? String(input.timeZone) : undefined;

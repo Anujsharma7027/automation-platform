@@ -33,10 +33,11 @@ const SELECTION = Platform.OS === 'android' ? 'rgba(47,107,234,0.26)' : INK;
 const PAGE_SIZE = 25;
 const POLL_MS = 5000;
 
-const STATUS: Record<'succeeded' | 'failed' | 'running', { label: string; color: string; bg: string; icon: Icon }> = {
+const STATUS: Record<'succeeded' | 'failed' | 'running' | 'blocked', { label: string; color: string; bg: string; icon: Icon }> = {
   succeeded: { label: 'Success', color: '#1F8A5B', bg: '#E8F5EE', icon: 'lucide:check' },
   failed: { label: 'Error', color: '#D93D42', bg: '#FDECEC', icon: 'lucide:x' },
   running: { label: 'Running', color: '#B87700', bg: '#FFF4DE', icon: 'lucide:loader' },
+  blocked: { label: 'Needs review', color: '#C2410C', bg: '#FFF1E6', icon: 'lucide:shield-alert' },
 };
 const STEP_STATUS: Record<RunStepRecord['status'], { label: string; color: string; icon: Icon }> = {
   succeeded: { label: 'Success', color: '#1F8A5B', icon: 'lucide:circle-check' },
@@ -44,6 +45,7 @@ const STEP_STATUS: Record<RunStepRecord['status'], { label: string; color: strin
   running: { label: 'Running', color: '#B87700', icon: 'lucide:loader' },
   pending: { label: 'Waiting', color: '#A0A0A0', icon: 'lucide:circle-dashed' },
   skipped: { label: 'Skipped', color: '#A0A0A0', icon: 'lucide:circle-slash' },
+  blocked: { label: 'Needs review', color: '#C2410C', icon: 'lucide:shield-alert' },
 };
 // Runs are kept for 30 days, so presets stop there (like Zapier's history ranges).
 const DATE_PRESETS: { key: Exclude<DatePreset, 'custom'>; label: string }[] = [
@@ -79,7 +81,7 @@ function dateLabel(filter: DateFilter) {
   return filter.key === 'any' ? 'Date' : DATE_PRESETS.find((p) => p.key === filter.key)!.label;
 }
 
-const runState = (run: WorkflowRun): 'succeeded' | 'failed' | 'running' => (run.status === 'queued' || run.status === 'running' ? 'running' : run.status);
+const runState = (run: WorkflowRun): 'succeeded' | 'failed' | 'running' | 'blocked' => (run.status === 'queued' || run.status === 'running' ? 'running' : run.status);
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const fullDate = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -256,6 +258,19 @@ export function HistoryScreen() {
     void load('silent');
   };
 
+  const reconcile = async (run: HistoryRun, action: 'mark_failed' | 'retry_step') => {
+    setReplaying(true);
+    try {
+      await workflowsApi.reconcileRun(run.workflowId, run.id, action);
+      showToast(action === 'retry_step' ? 'Step queued to retry' : 'Run marked failed');
+    } catch (caught) {
+      showToast(caught instanceof ApiError || caught instanceof Error ? caught.message : 'Could not update run.');
+    } finally {
+      setReplaying(false);
+    }
+    void load('silent');
+  };
+
   const sections = useMemo(() => {
     const groups: { title: string; data: HistoryRun[] }[] = [];
     for (const run of page?.runs ?? []) {
@@ -382,7 +397,7 @@ export function HistoryScreen() {
       </View> : null}
 
       {filterOpen ? <FilterSheet apps={apps} onApply={setFilters} onClose={() => setFilterOpen(false)} value={filters} workflows={workflows} /> : null}
-      {openRun ? <RunDetailSheet apps={apps} onClose={() => setOpenRun(null)} onReplay={(run) => { setOpenRun(null); void replay([run]); }} run={openRun} /> : null}
+      {openRun ? <RunDetailSheet apps={apps} onClose={() => setOpenRun(null)} onReconcile={(run, action) => { setOpenRun(null); void reconcile(run, action); }} onReplay={(run) => { setOpenRun(null); void replay([run]); }} run={openRun} /> : null}
     </View>
   );
 }
@@ -535,6 +550,7 @@ const STATUS_OPTIONS: { key?: HistoryStatus; label: string; dot?: string }[] = [
   { label: 'All runs' },
   { key: 'succeeded', label: 'Successful', dot: '#1F8A5B' },
   { key: 'failed', label: 'Failed', dot: '#D93D42' },
+  { key: 'blocked', label: 'Needs review', dot: '#C2410C' },
 ];
 
 type FilterPage = 'main' | 'workflows' | 'calendar' | 'folders';
@@ -775,8 +791,9 @@ function FoldersPage({ onBack }: { onBack: () => void }) {
   </>;
 }
 
-function RunDetailSheet({ run: summary, apps, onClose, onReplay }: {
+function RunDetailSheet({ run: summary, apps, onClose, onReplay, onReconcile }: {
   run: HistoryRun; apps: Record<string, { name: string; icon: Icon }>; onClose: () => void; onReplay: (run: HistoryRun) => void;
+  onReconcile: (run: HistoryRun, action: 'mark_failed' | 'retry_step') => void;
 }) {
   const [run, setRun] = useState<WorkflowRun | null>(null);
   const [error, setError] = useState('');
@@ -824,14 +841,26 @@ function RunDetailSheet({ run: summary, apps, onClose, onReplay }: {
     </ScrollView>
 
     <View style={styles.detailActions}>
-      {!deleted ? <Pressable accessibilityRole="button" onPress={() => { close(); router.push({ pathname: '/canvas', params: { workflowId: summary.workflowId } }); }}
-        style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
-        <Text style={styles.secondaryText}>Open workflow</Text>
-      </Pressable> : null}
-      {!deleted && state !== 'running' ? <Pressable accessibilityRole="button" onPress={() => onReplay(summary)} style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}>
-        <IconifyIcon color="#FFFFFF" name="lucide:rotate-ccw" size={16} />
-        <Text style={styles.primaryText}>Replay</Text>
-      </Pressable> : null}
+      {state === 'blocked' && !deleted ? <>
+        <Pressable accessibilityRole="button" onPress={() => onReconcile(summary, 'mark_failed')}
+          style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
+          <Text style={styles.secondaryText}>Mark failed</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => onReconcile(summary, 'retry_step')}
+          style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}>
+          <IconifyIcon color="#FFFFFF" name="lucide:rotate-ccw" size={16} />
+          <Text style={styles.primaryText}>Retry step</Text>
+        </Pressable>
+      </> : <>
+        {!deleted ? <Pressable accessibilityRole="button" onPress={() => { close(); router.push({ pathname: '/canvas', params: { workflowId: summary.workflowId } }); }}
+          style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
+          <Text style={styles.secondaryText}>Open workflow</Text>
+        </Pressable> : null}
+        {!deleted && state !== 'running' ? <Pressable accessibilityRole="button" onPress={() => onReplay(summary)} style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}>
+          <IconifyIcon color="#FFFFFF" name="lucide:rotate-ccw" size={16} />
+          <Text style={styles.primaryText}>Replay</Text>
+        </Pressable> : null}
+      </>}
     </View>
   </>}</Sheet>;
 }

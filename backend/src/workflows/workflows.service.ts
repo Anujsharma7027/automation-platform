@@ -197,6 +197,13 @@ export class WorkflowsService {
     return run ? presentRun(run) : null;
   }
 
+  /** Reconciles a blocked run by marking it failed or resetting the blocked step for retry. */
+  async reconcileRun(userId: string, id: string, runId: string, action: 'mark_failed' | 'retry_step') {
+    if (!isValidObjectId(id) || !isValidObjectId(runId)) throw new NotFoundException('Run not found');
+    const updated = await this.engine.reconcileBlockedRun(userId, id, runId, action);
+    return presentRun(updated);
+  }
+
   /** Lightweight status used by clients waiting for a manual run to finish. */
   async getRunStatus(userId: string, id: string, runId: string) {
     if (!isValidObjectId(id) || !isValidObjectId(runId)) throw new NotFoundException('Run not found');

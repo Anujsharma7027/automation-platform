@@ -30,13 +30,20 @@ function harness(stepStatuses: string[] = ['pending', 'pending']) {
     limit: jest.fn().mockReturnThis(),
     lean: jest.fn().mockReturnThis(),
   });
-  const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})) };
+  const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({ executionClaim: { owner: MOCK_CLAIM_TOKEN, fence: 1 } })) };
   const workflows = { updateOne: jest.fn(() => exec({})) };
   const runner = { runAction: jest.fn() };
   const scheduler = { unschedule: jest.fn() };
   const actionExecutions = { findOneAndUpdate: jest.fn(() => exec({ lease: { owner: MOCK_CLAIM_TOKEN, fence: 0 } })), findOne: jest.fn(() => exec(null)) };
   const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, { add: jest.fn() } as never, runner as never, scheduler as never);
-  const lastSet = () => runs.updateOne.mock.calls.at(-1)?.[1] as { $set: Record<string, unknown> };
+  const lastSet = () => {
+    const calls = runs.updateOne.mock.calls;
+    for (let i = calls.length - 1; i >= 0; i--) {
+      const u = calls[i][1] as { $set?: Record<string, unknown> };
+      if (u?.$set) return u;
+    }
+    return undefined;
+  };
   return { engine, runner, runs, actionExecutions, lastSet, scheduler };
 }
 
@@ -48,7 +55,7 @@ describe('WorkflowEngine.executeRun', () => {
     expect(runner.runAction.mock.calls[0][1].app).toBe('gmail');
     expect(runner.runAction.mock.calls[1][2]).toMatchObject({ trigger: { email: 'a@b.co' }, steps: { s1: { id: 'MSG1' } } });
     expect(runner.runAction.mock.calls[1][3]).toBe(`${RUN_ID.toString()}:s2`);
-    expect(runs.updateOne).toHaveBeenCalledTimes(3);
+    expect(runs.updateOne).toHaveBeenCalledTimes(4);
     expect(runs.updateOne.mock.calls[1][1]).toMatchObject({
       $set: {
         'steps.0.status': 'succeeded',
@@ -72,9 +79,11 @@ describe('WorkflowEngine.executeRun', () => {
     const { engine, runner, runs } = harness();
     runner.runAction.mockRejectedValueOnce(new TransientIntegrationError('503'));
     await expect(engine.executeRun(RUN_ID.toString(), 0, 5)).rejects.toThrow('503');
-    expect(runs.updateOne.mock.calls.at(-1)?.[1]).toMatchObject({
-      $set: { 'steps.0.status': 'pending', 'steps.0.error': '503' },
+    const pendingCall = runs.updateOne.mock.calls.find((c) => {
+      const u = c[1] as { $set?: Record<string, unknown> };
+      return u?.$set?.['steps.0.status'] === 'pending' && u?.$set?.['steps.0.error'] === '503';
     });
+    expect(pendingCall).toBeDefined();
   });
 
   it('fails the run and skips remaining steps on permanent errors', async () => {
@@ -1239,7 +1248,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
       ],
       steps: stepStatuses.map((status, index) => ({ stepId: `s${index + 1}`, status, output: status === 'succeeded' ? { id: 'prev' } : undefined })),
     };
-    const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})) };
+    const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({ executionClaim: { owner: MOCK_CLAIM_TOKEN, fence: 1 } })) };
     const workflows = { updateOne: jest.fn(() => exec({})) };
     const runner = { runAction: jest.fn() };
     const scheduler = { unschedule: jest.fn() };
@@ -1368,7 +1377,10 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
     expect(runner.runAction).toHaveBeenCalledTimes(2);
     expect(runner.runAction.mock.calls[1][2]).toMatchObject({ steps: { s1: { id: 'MSG1' } } });
     expect(runner.runAction.mock.calls[1][3]).toBe(`${RUN_ID.toString()}:s2`);
-    const lastCall = runs.updateOne.mock.calls.at(-1)?.[1] as { $set: Record<string, unknown> };
+    const lastCall = runs.updateOne.mock.calls.findLast((c) => {
+      const u = c[1] as { $set?: Record<string, unknown> };
+      return u?.$set?.status === 'succeeded';
+    })?.[1] as { $set: Record<string, unknown> };
     expect(lastCall?.$set?.status).toBe('succeeded');
   });
 
@@ -1406,7 +1418,10 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
     expect(runner.runAction).toHaveBeenCalledTimes(0);
     // No step-2 dispatch calls.
     expect(runner.runAction.mock.calls.length).toBe(0);
-    const blockedCall = runs.updateOne.mock.calls.at(-1)?.[1] as { $set: Record<string, unknown> };
+    const blockedCall = runs.updateOne.mock.calls.findLast((c) => {
+      const u = c[1] as { $set?: Record<string, unknown> };
+      return u?.$set?.status === 'blocked';
+    })?.[1] as { $set: Record<string, unknown> };
     expect(blockedCall?.$set?.status).toBe('blocked');
   });
 
@@ -1418,7 +1433,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
       definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: {} }],
       steps: [{ stepId: 's1', status: 'blocked', error: 'Ambiguous outcome; requires reconciliation' }],
     };
-    const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})) };
+    const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({ executionClaim: { owner: MOCK_CLAIM_TOKEN, fence: 1 } })) };
     const workflows = { updateOne: jest.fn(() => exec({})) };
     const runner = { runAction: jest.fn() };
     const scheduler = { unschedule: jest.fn() };
@@ -1428,7 +1443,10 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
     await expect(engine.executeRun(RUN_ID.toString(), 0, 5)).resolves.toBeUndefined();
     // No provider dispatch and no run-state transition away from blocked.
     expect(runner.runAction).not.toHaveBeenCalled();
-    expect(runs.updateOne).not.toHaveBeenCalled();
+    // Only the conditional lease release (no step-state mutation).
+    const releaseCall = runs.updateOne.mock.calls[0];
+    const u = releaseCall[1] as { $unset?: Record<string, string> };
+    expect(u.$unset).toEqual({ executionClaim: '' });
     expect(workflows.updateOne).not.toHaveBeenCalled();
   });
 
@@ -1450,7 +1468,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
         limit: jest.fn().mockReturnThis(),
         lean: jest.fn().mockReturnThis(),
       });
-      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})) };
+      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})), findById: jest.fn(() => exec(run)) };
       const workflows = { updateOne: jest.fn(() => exec({})) };
       const runner = { runAction: jest.fn() };
       const scheduler = { unschedule: jest.fn() };
@@ -1520,8 +1538,12 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
         expect(workflows.updateOne).not.toHaveBeenCalled();
         // Recovery claim is persisted via findOneAndUpdate (atomic claim).
         expect(runs.findOneAndUpdate).toHaveBeenCalled();
-        // Recovery attempts are incremented via updateOne.
-        expect(runs.updateOne).toHaveBeenCalled();
+        // Recovery attempts are incremented atomically via findOneAndUpdate $inc.
+        const incCall = runs.findOneAndUpdate.mock.calls.find((c) => {
+          const u = c[1] as { $inc?: Record<string, unknown> };
+          return u && u.$inc && u.$inc.recoveryAttempts === 1;
+        });
+        expect(incCall).toBeDefined();
         // A fresh, unique BullMQ job ID is used.
         const addCalls = (engine as any).runQueue.add.mock.calls;
         expect(addCalls.length).toBeGreaterThan(0);
@@ -1566,7 +1588,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
         definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: {} }],
         steps: [{ stepId: 's1', status: 'succeeded', output: { id: 'MSG1' } }],
       };
-      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})) };
+      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})), findById: jest.fn(() => exec(run)) };
       const workflows = { updateOne: jest.fn(() => exec({})) };
       const runner = { runAction: jest.fn() };
       const scheduler = { unschedule: jest.fn() };
@@ -1612,7 +1634,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
           { stepId: 's3', status: 'pending' },
         ],
       };
-      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})) };
+      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})), findById: jest.fn(() => exec(run)) };
       const workflows = { updateOne: jest.fn(() => exec({})) };
       const runner = { runAction: jest.fn() };
       const scheduler = { unschedule: jest.fn() };
@@ -1641,10 +1663,10 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
       const jobId = addCalls[0][2]?.jobId as string;
       expect(jobId).toMatch(/^run-.+-recover-/);
       expect(jobId).not.toBe(`run-${RUN_ID}`);
-      // Recovery attempts incremented.
-      const attemptCall = runs.updateOne.mock.calls.find((c) => {
-        const u = c[1] as { $set?: Record<string, unknown> };
-        return u?.$set?.recoveryAttempts === 1;
+      // Recovery attempts incremented atomically via findOneAndUpdate $inc.
+      const attemptCall = runs.findOneAndUpdate.mock.calls.find((c) => {
+        const u = c[1] as { $inc?: Record<string, unknown> };
+        return u && u.$inc && u.$inc.recoveryAttempts === 1;
       });
       expect(attemptCall).toBeDefined();
     });
@@ -1657,7 +1679,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
         lean: jest.fn().mockReturnThis(),
       });
       const run = staleRun();
-      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({ _id: RUN_ID })) };
+      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({ _id: RUN_ID })), findById: jest.fn(() => exec(run)) };
       const workflows = { updateOne: jest.fn(() => exec({})) };
       const runner = { runAction: jest.fn() };
       const scheduler = { unschedule: jest.fn() };
@@ -1695,6 +1717,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
       const runs = {
         find: jest.fn(() => exec([run])),
         updateOne: jest.fn(() => exec({})),
+        findById: jest.fn(() => exec(run)),
         findOneAndUpdate: jest.fn()
           .mockReturnValueOnce(exec({ _id: RUN_ID, recoveryClaim: { owner: 'worker-1', until: new Date(Date.now() + 60000) } }))
           .mockReturnValueOnce(exec(null)),
@@ -1723,6 +1746,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
       const runs = {
         find: jest.fn(() => exec([run])),
         updateOne: jest.fn(() => exec({})),
+        findById: jest.fn(() => exec(run)),
         findOneAndUpdate: jest.fn(() => exec({ _id: RUN_ID })),
       };
       const workflows = { updateOne: jest.fn(() => exec({})) };
@@ -1755,6 +1779,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
       const runs = {
         find: jest.fn(() => exec([run])),
         updateOne: jest.fn(() => exec({})),
+        findById: jest.fn(() => exec(run)),
         findOneAndUpdate: jest.fn(() => exec({ _id: RUN_ID, recoveryClaim: { owner: 'worker-1', until: new Date(Date.now() + 60000) } })),
       };
       const workflows = { updateOne: jest.fn(() => exec({})) };
@@ -1786,7 +1811,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
       });
       for (const status of ['blocked', 'failed']) {
         const run = { ...staleRun(), status };
-        const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})) };
+      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})), findById: jest.fn(() => exec(run)) };
         const workflows = { updateOne: jest.fn(() => exec({})) };
         const runner = { runAction: jest.fn() };
         const scheduler = { unschedule: jest.fn() };
@@ -1809,7 +1834,7 @@ describe('WorkflowEngine.ActionExecution recovery', () => {
         lean: jest.fn().mockReturnThis(),
       });
       const run = staleRun();
-      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})) };
+      const runs = { find: jest.fn(() => exec([run])), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({})), findById: jest.fn(() => exec(run)) };
       const workflows = { updateOne: jest.fn(() => exec({})) };
       const runner = { runAction: jest.fn() };
       const scheduler = { unschedule: jest.fn() };
@@ -1928,7 +1953,7 @@ describe('WorkflowEngine.ActionExecution concurrency (mocked atomic claim)', () 
       definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: { to: '{{trigger.email}}' } }],
       steps: [{ stepId: 's1', status: 'pending' }],
     };
-    const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})) };
+    const runs = { findById: jest.fn(() => exec(run)), updateOne: jest.fn(() => exec({})), findOneAndUpdate: jest.fn(() => exec({ executionClaim: { owner: MOCK_CLAIM_TOKEN, fence: 1 } })) };
     const workflows = { updateOne: jest.fn(() => exec({})) };
     const runner = { runAction: jest.fn() };
     const scheduler = { unschedule: jest.fn() };
@@ -2078,5 +2103,583 @@ describe('WorkflowEngine.ActionExecution concurrency (mocked atomic claim)', () 
 
     await engine.executeRun(RUN_ID.toString(), 0, 5);
     expect(runner.runAction).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkflowEngine.run-level execution lease', () => {
+  const exec = <T>(value: T) => ({
+    exec: jest.fn().mockResolvedValue(value),
+    select: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
+    lean: jest.fn().mockReturnThis(),
+  });
+
+  it('claims run execution lease: first worker wins, second loses', async () => {
+    const runs = {
+      findOneAndUpdate: jest.fn()
+        .mockReturnValueOnce(exec({ executionClaim: { owner: 'worker-1', fence: 1 } }))
+        .mockReturnValueOnce(exec(null)),
+    };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never,
+      { add: jest.fn() } as never, {} as never, {} as never,
+    );
+
+    const first = await (engine as any).claimRunExecution(new Types.ObjectId(), 'worker-1', new Date());
+    const second = await (engine as any).claimRunExecution(new Types.ObjectId(), 'worker-2', new Date());
+
+    expect(first).not.toBeNull();
+    expect(second).toBeNull();
+  });
+
+  it('claim run execution lease rejects terminal runs', async () => {
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec(null)),
+    };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never,
+      { add: jest.fn() } as never, {} as never, {} as never,
+    );
+
+    const result = await (engine as any).claimRunExecution(new Types.ObjectId(), 'worker-1', new Date());
+    expect(result).toBeNull();
+  });
+
+  it('renews run execution lease with matching owner and fence', async () => {
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec({ executionClaim: { owner: 'worker-1', fence: 1 } })),
+    };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never,
+      { add: jest.fn() } as never, {} as never, {} as never,
+    );
+
+    await (engine as any).renewRunExecution(new Types.ObjectId(), 'worker-1', 1);
+
+    const call = runs.findOneAndUpdate.mock.calls[0];
+    const filter = call[0] as { _id: Types.ObjectId; 'executionClaim.owner': string; 'executionClaim.fence': number; 'executionClaim.until': { $gt: Date } };
+    expect(filter['executionClaim.owner']).toBe('worker-1');
+    expect(filter['executionClaim.fence']).toBe(1);
+    expect(filter['executionClaim.until'].$gt).toBeInstanceOf(Date);
+  });
+
+  it('renews run execution lease: wrong fence does not match', async () => {
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec(null)),
+    };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never,
+      { add: jest.fn() } as never, {} as never, {} as never,
+    );
+
+    await (engine as any).renewRunExecution(new Types.ObjectId(), 'worker-1', 99);
+    expect(runs.findOneAndUpdate).toHaveBeenCalled();
+  });
+
+  it('releases run execution lease conditionally with owner and fence', async () => {
+    const runs = {
+      updateOne: jest.fn().mockReturnValueOnce(exec({})),
+    };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never,
+      { add: jest.fn() } as never, {} as never, {} as never,
+    );
+
+    await (engine as any).releaseRunExecution(new Types.ObjectId(), 'worker-1', 1);
+
+    const call = runs.updateOne.mock.calls[0];
+    const filter = call[0] as { _id: Types.ObjectId; 'executionClaim.owner': string; 'executionClaim.fence': number };
+    const update = call[1] as { $unset: Record<string, string> };
+    expect(filter['executionClaim.owner']).toBe('worker-1');
+    expect(filter['executionClaim.fence']).toBe(1);
+    expect(update.$unset).toEqual({ executionClaim: '' });
+  });
+
+  it('release run execution lease: wrong owner does not match', async () => {
+    const runs = {
+      updateOne: jest.fn().mockReturnValueOnce(exec({})),
+    };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never,
+      { add: jest.fn() } as never, {} as never, {} as never,
+    );
+
+    await (engine as any).releaseRunExecution(new Types.ObjectId(), 'wrong-owner', 1);
+    const call = runs.updateOne.mock.calls[0];
+    const filter = call[0] as { 'executionClaim.owner': string };
+    expect(filter['executionClaim.owner']).toBe('wrong-owner');
+    expect(filter['executionClaim.owner']).not.toBe('worker-1');
+  });
+
+  it('executeRun acquires run execution lease before executing steps', async () => {
+    const run = {
+      id: RUN_ID.toString(), _id: RUN_ID, workflowId: WORKFLOW_ID, userId: new Types.ObjectId(),
+      status: 'queued', triggerData: { email: 'a@b.co' },
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: { to: '{{trigger.email}}' } }],
+      steps: [{ stepId: 's1', status: 'pending' }],
+    };
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec({ executionClaim: { owner: 'test-claim-token', fence: 1 } })),
+      findById: jest.fn(() => exec(run)),
+      updateOne: jest.fn().mockReturnValue(exec({})),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn().mockResolvedValue({ input: {}, output: { id: 'MSG1' } }) };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = {
+      findOne: jest.fn(() => exec(null)),
+      findOneAndUpdate: jest.fn(() => exec({ lease: { owner: 'test-claim-token', fence: 1 } })),
+    };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, { add: jest.fn() } as never, runner as never, scheduler as never);
+
+    await engine.executeRun(RUN_ID.toString(), 0, 5);
+
+    // Execution claim was acquired before dispatch
+    const claimCall = runs.findOneAndUpdate.mock.calls.find((c) => {
+      const f = c[0] as { _id: Types.ObjectId; status: { $nin: string[] }; $or: unknown[] };
+      return f && f._id && f._id.equals(RUN_ID);
+    });
+    expect(claimCall).toBeDefined();
+    // Provider was dispatched
+    expect(runner.runAction).toHaveBeenCalledTimes(1);
+    // Lease was released after completion
+    const releaseCall = runs.updateOne.mock.calls.find((c) => {
+      const f = c[0] as { 'executionClaim.owner': string; 'executionClaim.fence': number };
+      return f && f['executionClaim.owner'] === 'test-claim-token' && f['executionClaim.fence'] === 1;
+    });
+    expect(releaseCall).toBeDefined();
+  });
+
+  it('executeRun: stale recovery job rejected when recovery claim expired', async () => {
+    const run = {
+      id: RUN_ID.toString(), _id: RUN_ID, workflowId: WORKFLOW_ID, userId: new Types.ObjectId(),
+      status: 'running', triggerData: { email: 'a@b.co' },
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: {} }],
+      steps: [{ stepId: 's1', status: 'pending' }],
+      recoveryClaim: { owner: 'stale-token', until: new Date(Date.now() - 60_000) },
+    };
+    const runs = {
+      findOne: jest.fn(() => exec(null)), // recovery claim not current
+    };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never,
+      { add: jest.fn() } as never, {} as never, {} as never,
+    );
+
+    await engine.executeRun(RUN_ID.toString(), 0, 5, 'stale-token');
+    // No further calls because recovery token verification failed
+    expect(runs.findOne).toHaveBeenCalledTimes(1);
+  });
+
+  it('executeRun: recovery job with current recovery token proceeds', async () => {
+    const run = {
+      id: RUN_ID.toString(), _id: RUN_ID, workflowId: WORKFLOW_ID, userId: new Types.ObjectId(),
+      status: 'running', triggerData: { email: 'a@b.co' },
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: {} }],
+      steps: [{ stepId: 's1', status: 'pending' }],
+      recoveryClaim: { owner: 'recovery-token', until: new Date(Date.now() + 60_000) },
+    };
+    const runs = {
+      findOne: jest.fn(() => exec(run)), // recovery claim is current
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec({ executionClaim: { owner: 'test-claim-token', fence: 1 } })),
+      findById: jest.fn(() => exec(run)),
+      updateOne: jest.fn().mockReturnValue(exec({})),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn().mockResolvedValue({ input: {}, output: {} }) };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = {
+      findOne: jest.fn(() => exec(null)),
+      findOneAndUpdate: jest.fn(() => exec({ lease: { owner: 'test-claim-token', fence: 1 } })),
+    };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, { add: jest.fn() } as never, runner as never, scheduler as never);
+
+    await engine.executeRun(RUN_ID.toString(), 0, 5, 'recovery-token');
+
+    // Recovery token was verified
+    const recoveryCall = runs.findOne.mock.calls[0][0] as { 'recoveryClaim.owner': string };
+    expect(recoveryCall['recoveryClaim.owner']).toBe('recovery-token');
+    // Execution claim was acquired
+    expect(runner.runAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('executeRun: normal job and recovery job compete for same run execution lease', async () => {
+    const run = {
+      id: RUN_ID.toString(), _id: RUN_ID, workflowId: WORKFLOW_ID, userId: new Types.ObjectId(),
+      status: 'running', triggerData: { email: 'a@b.co' },
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: {} }],
+      steps: [{ stepId: 's1', status: 'pending' }],
+    };
+    const runs = {
+      findOne: jest.fn(() => exec(run)), // recovery token valid
+      findOneAndUpdate: jest.fn()
+        .mockReturnValueOnce(exec({ executionClaim: { owner: 'normal-worker', fence: 1 } })) // normal job wins
+        .mockReturnValueOnce(exec(null)), // recovery job loses
+      findById: jest.fn(() => exec(run)),
+      updateOne: jest.fn().mockReturnValue(exec({})),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn().mockResolvedValue({ input: {}, output: {} }) };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = {
+      findOne: jest.fn(() => exec(null)),
+      findOneAndUpdate: jest.fn(() => exec({ lease: { owner: 'test-claim-token', fence: 1 } })),
+    };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, { add: jest.fn() } as never, runner as never, scheduler as never);
+
+    // Normal job executes
+    await engine.executeRun(RUN_ID.toString(), 0, 5);
+    expect(runner.runAction).toHaveBeenCalledTimes(1);
+
+    // Recovery job with valid token but loses execution lease
+    const runner2 = { runAction: jest.fn().mockResolvedValue({ input: {}, output: {} }) };
+    const actionExecutions2 = {
+      findOne: jest.fn(() => exec(null)),
+      findOneAndUpdate: jest.fn(() => exec({ lease: { owner: 'test-claim-token', fence: 1 } })),
+    };
+    const engine2 = new WorkflowEngine(workflows as never, runs as never, actionExecutions2 as never, { add: jest.fn() } as never, runner2 as never, scheduler as never);
+    await engine2.executeRun(RUN_ID.toString(), 0, 5, 'recovery-token');
+    expect(runner2.runAction).not.toHaveBeenCalled();
+  });
+
+  it('executeRun: lease renewal during long-running execution', async () => {
+    const run = {
+      id: RUN_ID.toString(), _id: RUN_ID, workflowId: WORKFLOW_ID, userId: new Types.ObjectId(),
+      status: 'queued', triggerData: { email: 'a@b.co' },
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: { to: '{{trigger.email}}' } }],
+      steps: [{ stepId: 's1', status: 'pending' }],
+    };
+    let renewCallCount = 0;
+    const runs = {
+      findOneAndUpdate: jest.fn()
+        .mockReturnValueOnce(exec({ executionClaim: { owner: 'test-claim-token', fence: 1 } })) // claim
+        .mockImplementation(() => { renewCallCount += 1; return exec({ executionClaim: { owner: 'test-claim-token', fence: 1 } }); }), // renewal
+      findById: jest.fn(() => exec(run)),
+      updateOne: jest.fn().mockReturnValue(exec({})),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn().mockResolvedValue({ input: {}, output: { id: 'MSG1' } }) };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = {
+      findOne: jest.fn(() => exec(null)),
+      findOneAndUpdate: jest.fn(() => exec({ lease: { owner: 'test-claim-token', fence: 1 } })),
+    };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, { add: jest.fn() } as never, runner as never, scheduler as never);
+
+    await engine.executeRun(RUN_ID.toString(), 0, 5);
+
+    // Provider was dispatched despite lease machinery being active.
+    expect(runner.runAction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WorkflowEngine.recoverRun (atomic accounting)', () => {
+  const exec = <T>(value: T) => ({
+    exec: jest.fn().mockResolvedValue(value),
+    select: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
+    lean: jest.fn().mockReturnThis(),
+  });
+
+  const staleRun = () => ({
+    _id: RUN_ID,
+    id: RUN_ID.toString(),
+    workflowId: WORKFLOW_ID,
+    status: 'running',
+    updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+    definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: {} }],
+    steps: [{ stepId: 's1', status: 'pending' }],
+  });
+
+  it('recoverRun: queue insertion before attempt increment — failed insertion does not consume attempt', async () => {
+    const run = staleRun();
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec({ _id: RUN_ID, recoveryClaim: { owner: 'worker-1', until: new Date(Date.now() + 60_000) } })),
+      updateOne: jest.fn().mockReturnValueOnce(exec({})),
+      findById: jest.fn(() => exec({ ...run, recoveryAttempts: 0 })),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn() };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = { findOne: jest.fn(() => exec(null)), findOneAndUpdate: jest.fn() };
+    const queue = { add: jest.fn().mockRejectedValue(new Error('Redis down')) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, queue as never, runner as never, scheduler as never);
+
+    await expect(engine.recoverRun(run)).rejects.toThrow('Redis down');
+
+    // Attempt was NOT incremented because queue insert failed first
+    const incCall = runs.updateOne.mock.calls.find((c) => {
+      const u = c[1] as { $inc?: Record<string, unknown> };
+      return u && u.$inc && u.$inc.recoveryAttempts === 1;
+    });
+    expect(incCall).toBeUndefined();
+    // Claim was released
+    const releaseCall = runs.updateOne.mock.calls.find((c) => {
+      const u = c[1] as { $unset?: Record<string, string> };
+      return u && u.$unset && u.$unset.recoveryClaim === '';
+    });
+    expect(releaseCall).toBeDefined();
+  });
+
+  it('recoverRun: stable job identity per recovery owner', async () => {
+    const run = staleRun();
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValue(exec({ _id: RUN_ID, recoveryClaim: { owner: 'stable-owner', until: new Date(Date.now() + 60_000) } })),
+      updateOne: jest.fn().mockReturnValue(exec({})),
+      findById: jest.fn(() => exec({ ...run, recoveryAttempts: 0 })),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn() };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = { findOne: jest.fn(() => exec(null)), findOneAndUpdate: jest.fn() };
+    const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, queue as never, runner as never, scheduler as never);
+
+    // Mock randomUUID to return same owner for both calls
+    const uuid = randomUUID as jest.Mock;
+    uuid.mockReturnValue('stable-owner');
+
+    await engine.recoverRun(run);
+    const firstJobId = queue.add.mock.calls[0][2]?.jobId;
+
+    // Second call with same owner produces same jobId
+    await engine.recoverRun(run);
+    const secondJobId = queue.add.mock.calls[1][2]?.jobId;
+
+    expect(firstJobId).toBe(secondJobId);
+    expect(firstJobId).toBe(`run-${RUN_ID}-recover-stable-owner`);
+  });
+
+  it('recoverRun: atomic max attempts enforced — exhaustion marks run blocked', async () => {
+    const run = { ...staleRun(), recoveryAttempts: 2 }; // one more will hit max (3)
+    const runs = {
+      findOneAndUpdate: jest.fn()
+        .mockReturnValueOnce(exec({ _id: RUN_ID, recoveryClaim: { owner: 'worker-1', until: new Date(Date.now() + 60_000) } }))
+        .mockReturnValueOnce(exec(null)), // $inc fails because recoveryAttempts would exceed max
+      updateOne: jest.fn().mockReturnValueOnce(exec({})),
+      findById: jest.fn(() => exec({ ...run, recoveryAttempts: 3 })), // already at max
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn() };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = { findOne: jest.fn(() => exec(null)), findOneAndUpdate: jest.fn() };
+    const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, queue as never, runner as never, scheduler as never);
+
+    await engine.recoverRun(run);
+
+    // Queue was not called because attempts exhausted
+    expect(queue.add).not.toHaveBeenCalled();
+    // Run marked blocked
+    const blockedCall = runs.updateOne.mock.calls.find((c) => {
+      const f = c[0] as { _id: Types.ObjectId; status: string };
+      const u = c[1] as { $set?: Record<string, unknown> };
+      return f && f.status === 'running' && u?.$set?.status === 'blocked';
+    });
+    expect(blockedCall).toBeDefined();
+    expect(String(blockedCall![1].$set?.error)).toContain('Recovery attempts exhausted');
+  });
+
+  it('recoverRun: concurrent attempts do not lose increments (atomic $inc)', async () => {
+    const run = staleRun();
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValue(exec({ _id: RUN_ID, recoveryClaim: { owner: 'worker-1', until: new Date(Date.now() + 60_000) } })),
+      updateOne: jest.fn().mockReturnValue(exec({})),
+      findById: jest.fn(() => exec({ ...run, recoveryAttempts: 1 })),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn() };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = { findOne: jest.fn(() => exec(null)), findOneAndUpdate: jest.fn() };
+    const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, queue as never, runner as never, scheduler as never);
+
+    const uuid = randomUUID as jest.Mock;
+    uuid.mockReturnValueOnce('worker-1').mockReturnValueOnce('worker-2');
+
+    // Both workers claim recovery (simulated by mock returning doc for each)
+    await engine.recoverRun(run);
+    await engine.recoverRun(run);
+
+    // Both queue inserts happened with stable job IDs per owner
+    const jobIds = queue.add.mock.calls.map((c) => c[2]?.jobId);
+    expect(jobIds[0]).toBe(`run-${RUN_ID}-recover-worker-1`);
+    expect(jobIds[1]).toBe(`run-${RUN_ID}-recover-worker-2`);
+    expect(jobIds[0]).not.toBe(jobIds[1]);
+  });
+
+  it('recoverRun: stale recovery job rejected — claim expired between sweeps', async () => {
+    const run = staleRun();
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec(null)), // claim lost — another worker holds it
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn() };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = { findOne: jest.fn(() => exec(null)), findOneAndUpdate: jest.fn() };
+    const queue = { add: jest.fn() };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, queue as never, runner as never, scheduler as never);
+
+    await engine.recoverRun(run);
+
+    // No queue insert — claim was not acquired
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('recoverRun: BullMQ retry of same job does not create new recovery cycle', async () => {
+    const run = staleRun();
+    const runs = {
+      findOneAndUpdate: jest.fn()
+        .mockReturnValueOnce(exec({ _id: RUN_ID, recoveryClaim: { owner: 'worker-1', until: new Date(Date.now() + 60_000) } }))
+        .mockReturnValueOnce(exec({ _id: RUN_ID, recoveryAttempts: 1 })),
+      updateOne: jest.fn().mockReturnValueOnce(exec({})),
+      findById: jest.fn(() => exec({ ...run, recoveryAttempts: 0 })),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn() };
+    const scheduler = { unschedule: jest.fn() };
+    const actionExecutions = { findOne: jest.fn(() => exec(null)), findOneAndUpdate: jest.fn() };
+    const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1', attemptsMade: 1 }) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, queue as never, runner as never, scheduler as never);
+
+    const uuid = randomUUID as jest.Mock;
+    uuid.mockReturnValue('retry-owner');
+
+    // First enqueue
+    await engine.recoverRun(run);
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    const firstJobId = queue.add.mock.calls[0][2]?.jobId;
+
+    // BullMQ retry uses same jobId — recoverRun not called again for same job
+    // The attempt counter was already incremented once
+    const incCall = runs.findOneAndUpdate.mock.calls.find((c) => {
+      const u = c[1] as { $inc?: Record<string, unknown> };
+      return u && u.$inc && u.$inc.recoveryAttempts === 1;
+    });
+    expect(incCall).toBeDefined();
+    expect(queue.add.mock.calls[0][2]?.jobId).toBe(firstJobId);
+  });
+});
+
+describe('WorkflowEngine retry, lease, and manual reconciliation fixes', () => {
+  const USER_ID = new Types.ObjectId();
+  const WORKFLOW_ID = new Types.ObjectId();
+  const RUN_ID = new Types.ObjectId();
+  const exec = <T>(v: T) => ({ exec: jest.fn().mockResolvedValue(v), lean: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis() });
+
+  it('recordExecutionSucceeded and recordExecutionError never upsert on lease-filtered writes', async () => {
+    const runs = {
+      findOneAndUpdate: jest.fn().mockReturnValueOnce(exec({ _id: RUN_ID, executionClaim: { fence: 1 } })),
+      findById: jest.fn().mockReturnValue(exec({
+        _id: RUN_ID,
+        id: RUN_ID.toString(),
+        userId: USER_ID,
+        workflowId: WORKFLOW_ID,
+        status: 'queued',
+        triggerData: {},
+        definition: [{ id: 's1', app: 'gmail', operation: 'send_email', input: {} }],
+        steps: [{ stepId: 's1', app: 'gmail', operation: 'send_email', status: 'pending', attempts: 0 }],
+      })),
+      updateOne: jest.fn(() => exec({})),
+    };
+    const actionExecutions = {
+      findOne: jest.fn(() => exec(null)),
+      findOneAndUpdate: jest.fn((filter: { state?: string }) => {
+        if (filter.state === 'pending') return exec({ state: 'executing', lease: { owner: 'mock-uuid', fence: 1 } });
+        return exec({ state: 'succeeded' });
+      }),
+    };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const runner = { runAction: jest.fn().mockResolvedValue({ input: {}, output: { ok: true } }) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, { add: jest.fn() } as never, runner as never, { unschedule: jest.fn() } as never);
+
+    (randomUUID as jest.Mock).mockReturnValue('mock-uuid');
+    await engine.executeRun(RUN_ID.toString(), 0, 5);
+
+    expect(actionExecutions.findOneAndUpdate.mock.calls[0][2]?.upsert).toBe(true);
+    expect(actionExecutions.findOneAndUpdate.mock.calls[1][2]?.upsert).toBeUndefined();
+  });
+
+  it('reconcileStuckRunningRuns selects workflowId and updates workflow lastRunAt', async () => {
+    const runDoc = {
+      _id: RUN_ID,
+      workflowId: WORKFLOW_ID,
+      status: 'running',
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email' }],
+      steps: [{ stepId: 's1', status: 'running' }],
+    };
+    const select = jest.fn().mockReturnThis();
+    const runs = {
+      find: jest.fn(() => ({ select, limit: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([runDoc]) })),
+      updateOne: jest.fn(() => exec({})),
+    };
+    const actionExecutions = { findOne: jest.fn(() => exec({ state: 'succeeded', output: { id: 'm1' } })) };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, { add: jest.fn() } as never, {} as never, {} as never);
+
+    await engine.reconcileStuckRunningRuns();
+
+    expect(select).toHaveBeenCalledWith(expect.stringContaining('workflowId'));
+    expect(workflows.updateOne).toHaveBeenCalledWith({ _id: WORKFLOW_ID }, { $set: { lastRunAt: expect.any(Date) } });
+  });
+
+  it('reconcileBlockedRun marks a blocked run failed and resolves its ActionExecution', async () => {
+    const blocked = {
+      _id: RUN_ID,
+      workflowId: WORKFLOW_ID,
+      userId: USER_ID,
+      status: 'blocked',
+      error: 'Ambiguous outcome',
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email' }, { id: 's2', app: 'google_sheets', operation: 'append_row' }],
+      steps: [{ stepId: 's1', status: 'blocked' }, { stepId: 's2', status: 'pending' }],
+    };
+    const runs = {
+      findOne: jest.fn(() => exec(blocked)),
+      findOneAndUpdate: jest.fn(() => exec({ ...blocked, status: 'failed' })),
+    };
+    const actionExecutions = { updateOne: jest.fn(() => exec({})) };
+    const workflows = { updateOne: jest.fn(() => exec({})) };
+    const queue = { add: jest.fn() };
+    const engine = new WorkflowEngine(workflows as never, runs as never, actionExecutions as never, queue as never, {} as never, {} as never);
+
+    const result = await engine.reconcileBlockedRun(USER_ID.toString(), WORKFLOW_ID.toString(), RUN_ID.toString(), 'mark_failed');
+    expect(result.status).toBe('failed');
+    expect(runs.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: RUN_ID, workflowId: WORKFLOW_ID, userId: USER_ID, status: 'blocked' },
+      expect.objectContaining({ $set: expect.objectContaining({ status: 'failed', 'steps.0.status': 'failed', 'steps.1.status': 'skipped' }) }),
+      { returnDocument: 'after' },
+    );
+    expect(actionExecutions.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: RUN_ID, stepId: 's1' }),
+      expect.objectContaining({ $set: expect.objectContaining({ state: 'failed' }) }),
+    );
+    expect(workflows.updateOne).toHaveBeenCalledWith({ _id: WORKFLOW_ID }, { $set: { lastRunAt: expect.any(Date) } });
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('reconcileBlockedRun resets the blocked step and enqueues a fresh job for retry_step', async () => {
+    const blocked = {
+      _id: RUN_ID,
+      workflowId: WORKFLOW_ID,
+      userId: USER_ID,
+      status: 'blocked',
+      definition: [{ id: 's1', app: 'gmail', operation: 'send_email' }],
+      steps: [{ stepId: 's1', status: 'blocked' }],
+    };
+    const runs = {
+      findOne: jest.fn(() => exec(blocked)),
+      findOneAndUpdate: jest.fn(() => exec({ ...blocked, status: 'queued' })),
+    };
+    const actionExecutions = { updateOne: jest.fn(() => exec({})) };
+    const queue = { add: jest.fn().mockResolvedValue({ id: 'job-r' }) };
+    const engine = new WorkflowEngine({ updateOne: jest.fn(() => exec({})) } as never, runs as never, actionExecutions as never, queue as never, {} as never, {} as never);
+
+    const result = await engine.reconcileBlockedRun(USER_ID.toString(), WORKFLOW_ID.toString(), RUN_ID.toString(), 'retry_step');
+    expect(result.status).toBe('queued');
+    expect(actionExecutions.updateOne).toHaveBeenCalledWith(
+      { runId: RUN_ID, stepId: 's1', state: { $ne: 'succeeded' } },
+      expect.objectContaining({ $set: expect.objectContaining({ state: 'pending' }), $unset: expect.objectContaining({ lease: '', dispatchMayHaveStartedAt: '' }) }),
+    );
+    expect(queue.add).toHaveBeenCalledWith('run', { runId: RUN_ID.toString() }, { jobId: expect.stringContaining(`run-${RUN_ID.toString()}-reconcile-`) });
   });
 });

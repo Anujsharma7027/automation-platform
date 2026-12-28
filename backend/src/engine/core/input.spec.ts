@@ -21,8 +21,14 @@ describe('input', () => {
     expect(coerceInput(fields, { to: 'a@b.co', count: '4', tags: 'x, y' })).toEqual({ to: 'a@b.co', count: 4, tags: ['x', 'y'], mode: 'a' });
   });
 
-  it('fails permanently when mapped data is invalid', () => {
-    expect(() => coerceInput(fields, { to: '' })).toThrow(PermanentIntegrationError);
+  it('fails permanently with pre_dispatch certainty when mapped data is invalid', () => {
+    try {
+      coerceInput(fields, { to: '' });
+      throw new Error('expected error');
+    } catch (error) {
+      expect(error).toBeInstanceOf(PermanentIntegrationError);
+      expect((error as PermanentIntegrationError).executionCertainty).toBe('pre_dispatch');
+    }
     expect(() => coerceInput(fields, { to: 'a@b.co', count: 'abc' })).toThrow('must be a number');
   });
 });

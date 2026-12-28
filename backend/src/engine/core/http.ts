@@ -26,12 +26,15 @@ export async function authorizedRequest<T>(auth: AuthContext, url: string, reque
     if (value !== undefined && value !== '') target.searchParams.set(key, String(value));
   }
 
+  const method = request.method ?? 'GET';
+  const readOnly = method === 'GET';
+
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const token = await auth.getAccessToken({ forceRefresh: attempt > 0 });
     let response: Response;
     try {
       response = await fetch(target, {
-        method: request.method ?? 'GET',
+        method,
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
@@ -44,7 +47,9 @@ export async function authorizedRequest<T>(auth: AuthContext, url: string, reque
         signal: AbortSignal.timeout(request.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       });
     } catch {
-      throw new TransientIntegrationError(`Could not reach ${target.host}`);
+      // Network/timeout failures on read-only requests cannot cause side effects;
+      // mutating requests remain ambiguous (`executionCertainty` unset).
+      throw new TransientIntegrationError(`Could not reach ${target.host}`, undefined, readOnly ? 'pre_dispatch' : undefined);
     }
 
     if (response.status === 401 && attempt === 0) continue;
@@ -53,31 +58,35 @@ export async function authorizedRequest<T>(auth: AuthContext, url: string, reque
       const text = await response.text();
       return (text ? JSON.parse(text) : {}) as T;
     }
-    throw await toIntegrationError(response, target.host);
+    throw await toIntegrationError(response, target.host, readOnly);
   }
-  throw new AuthRequiredError('The connected account is no longer authorized. Reconnect it.');
+  throw new AuthRequiredError('The connected account is no longer authorized. Reconnect it.', undefined, 'pre_dispatch');
 }
 
-async function toIntegrationError(response: Response, host: string) {
+async function toIntegrationError(response: Response, host: string, readOnly: boolean) {
   const { message, reasons } = await providerErrorInfo(response);
   const text = `${host} responded ${response.status}${message ? `: ${message}` : ''}`;
-  if (response.status === 401) return new AuthRequiredError(text);
+  // Auth/scope rejections, rate limits, and 4xx rejections did not execute the action.
+  if (response.status === 401) return new AuthRequiredError(text, undefined, 'pre_dispatch');
   if (
     response.status === 403
     && (reasons.some((reason) => /insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(reason))
       || /insufficient\s+(permission|authentication\s+scopes)/i.test(message))
   ) {
-    return new AuthRequiredError(text);
+    return new AuthRequiredError(text, undefined, 'pre_dispatch');
   }
   if (
     response.status === 429
     || (response.status === 403 && /rate|quota|userRateLimitExceeded|rateLimitExceeded/i.test(`${message} ${reasons.join(' ')}`))
   ) {
     const retryAfter = Number(response.headers.get('retry-after'));
-    return new RateLimitError(text, Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined);
+    return new RateLimitError(text, Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined, 'pre_dispatch');
   }
-  if (response.status >= 500 || response.status === 408) return new TransientIntegrationError(text);
-  return new PermanentIntegrationError(text);
+  // 5xx/408 on mutating requests stay ambiguous; read-only GETs are safe to retry.
+  if (response.status >= 500 || response.status === 408) {
+    return new TransientIntegrationError(text, undefined, readOnly ? 'pre_dispatch' : undefined);
+  }
+  return new PermanentIntegrationError(text, undefined, 'pre_dispatch');
 }
 
 interface GoogleErrorBody {

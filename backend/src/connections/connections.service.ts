@@ -216,7 +216,7 @@ export class ConnectionsService {
     try {
       connection = await this.findOwned(userId, connectionId);
     } catch {
-      throw new AuthRequiredError('The selected account no longer exists. Choose another account.');
+      throw new AuthRequiredError('The selected account no longer exists. Choose another account.', undefined, 'pre_dispatch');
     }
     this.assertConnectionUsable(connection, providerId, scopes);
     return this.toSafeConnection(connection);
@@ -225,7 +225,7 @@ export class ConnectionsService {
   /** Credentials for one engine step. Tokens never leave the backend. */
   async createAuthContext(userId: string, connectionId: string, providerId: string, scopes: string[]): Promise<AuthContext> {
     const connection = await this.findOwned(userId, connectionId, true).catch(() => {
-      throw new AuthRequiredError('The selected account no longer exists. Choose another account.');
+      throw new AuthRequiredError('The selected account no longer exists. Choose another account.', undefined, 'pre_dispatch');
     });
     this.assertConnectionUsable(connection, providerId, scopes);
     let accessToken = this.encryption.decrypt(connection.encryptedAccessToken);
@@ -247,9 +247,9 @@ export class ConnectionsService {
 
   private async getAccessToken(userId: string, connectionId: string, forceRefresh: boolean): Promise<string> {
     const connection = await this.findOwned(userId, connectionId, true).catch(() => {
-      throw new AuthRequiredError('The selected account no longer exists.');
+      throw new AuthRequiredError('The selected account no longer exists.', undefined, 'pre_dispatch');
     });
-    if (connection.status === 'REVOKED') throw new AuthRequiredError(`${connection.accountEmail} needs to be reconnected.`);
+    if (connection.status === 'REVOKED') throw new AuthRequiredError(`${connection.accountEmail} needs to be reconnected.`, undefined, 'pre_dispatch');
     if (!forceRefresh && connection.accessTokenExpiresAt.getTime() > Date.now() + EXPIRY_SKEW_MS) {
       return this.encryption.decrypt(connection.encryptedAccessToken);
     }
@@ -263,9 +263,9 @@ export class ConnectionsService {
       } catch (error) {
         if (provider.isInvalidGrant(error)) {
           await this.connections.updateOne({ _id: connection._id, userId: connection.userId }, { $set: { status: 'REVOKED' } }).exec();
-          throw new AuthRequiredError(`Access for ${connection.accountEmail} was revoked. Reconnect the account.`);
+          throw new AuthRequiredError(`Access for ${connection.accountEmail} was revoked. Reconnect the account.`, undefined, 'pre_dispatch');
         }
-        throw new TransientIntegrationError(`${provider.name} token refresh failed`);
+        throw new TransientIntegrationError(`${provider.name} token refresh failed`, undefined, 'pre_dispatch');
       }
       await this.connections.updateOne(
         { _id: connection._id, userId: connection.userId },
@@ -356,14 +356,14 @@ export class ConnectionsService {
 
   private assertConnectionUsable(connection: ConnectedAccountDocument, providerId: string, scopes: string[]) {
     if (!this.providers.storedIds(providerId).includes(connection.provider)) {
-      throw new AuthRequiredError('The selected account belongs to a different service.');
+      throw new AuthRequiredError('The selected account belongs to a different service.', undefined, 'pre_dispatch');
     }
     if (connection.status === 'REVOKED' || connection.status === 'ERROR') {
-      throw new AuthRequiredError(`${connection.accountEmail} needs to be reconnected.`);
+      throw new AuthRequiredError(`${connection.accountEmail} needs to be reconnected.`, undefined, 'pre_dispatch');
     }
     const missing = scopes.filter((scope) => !connection.grantedScopes.includes(scope));
     if (missing.length) {
-      throw new AuthRequiredError(`${connection.accountEmail} has not granted the permissions this app needs. Reconnect it for this app.`);
+      throw new AuthRequiredError(`${connection.accountEmail} has not granted the permissions this app needs. Reconnect it for this app.`, undefined, 'pre_dispatch');
     }
   }
 

@@ -226,16 +226,16 @@ export type Workflow = {
   triggerState: { initialized: boolean; lastPolledAt: string | null; lastError: string | null; consecutiveFailures: number };
 };
 export type RunStepRecord = {
-  stepId: string; app: string; operation: string; status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'; attempts?: number;
+  stepId: string; app: string; operation: string; status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'blocked'; attempts?: number;
   input?: Record<string, unknown>; output?: Record<string, unknown>; error?: string; startedAt?: string; finishedAt?: string;
 };
 export type WorkflowRun = {
-  id: string; workflowId?: string; status: 'queued' | 'running' | 'succeeded' | 'failed'; manual: boolean; error: string | null; createdAt: string;
+  id: string; workflowId?: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'blocked'; manual: boolean; error: string | null; createdAt: string;
   startedAt?: string | null; finishedAt?: string | null; triggerItemId?: string; triggerData?: Record<string, unknown>;
   steps: RunStepRecord[];
 };
 export type HistoryRun = WorkflowRun & { workflowId: string; workflowName: string };
-export type HistoryStatus = 'succeeded' | 'failed' | 'running';
+export type HistoryStatus = 'succeeded' | 'failed' | 'running' | 'blocked';
 export type HistoryQuery = { status?: HistoryStatus; workflowId?: string; workflowIds?: string; from?: string; to?: string; before?: string; search?: string; limit?: number };
 export type HistoryPage = { runs: HistoryRun[]; nextCursor: string | null };
 type WorkflowBody = {
@@ -267,6 +267,11 @@ export const workflowsApi = {
   run: (id: string, runId: string) => api<WorkflowRun>(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`, {}, true),
   replay: (id: string, runId: string) => api<WorkflowRun>(
     `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/replay`, { method: 'POST' }, true,
+  ),
+  reconcileRun: (id: string, runId: string, action: 'mark_failed' | 'retry_step') => api<WorkflowRun>(
+    `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/reconcile`,
+    { method: 'POST', body: JSON.stringify({ action }) },
+    true,
   ),
   runStatus: (id: string, runId: string) => api<WorkflowRun>(
     `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/status`, {}, true,
