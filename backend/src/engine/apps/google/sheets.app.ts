@@ -247,7 +247,9 @@ export async function listWorksheetHeaders(
   spreadsheetIdRaw: unknown,
   sheetNameRaw: unknown,
 ): Promise<{ headers: string[]; columns: SheetColumn[]; isEmpty: boolean }> {
-  const [headerRow = []] = await readValues(auth, spreadsheetIdRaw, sheetNameRaw, '1:1');
+  // A bounded A1 range is more consistently returned by the Sheets API than a bare row range.
+  // Keep row 1 explicit so the selected worksheet's header fetch remains predictable.
+  const [headerRow = []] = await readValues(auth, spreadsheetIdRaw, sheetNameRaw, 'A1:ZZ1');
   const columns = buildSheetColumns(headerRow);
   return {
     headers: columns.map((column) => column.name),
