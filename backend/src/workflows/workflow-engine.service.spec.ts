@@ -111,7 +111,7 @@ describe('WorkflowEngine.executeRun', () => {
     runs.updateOne.mockClear();
     await expect(engine.executeRun(RUN_ID.toString(), 4, 5)).resolves.toBeUndefined();
     expect(runner.runAction).not.toHaveBeenCalled();
-    expect(runs.updateOne.mock.calls.at(-1)?.[1]).toMatchObject({ $set: { status: 'failed' } });
+    expect(runs.updateOne.mock.calls.at(-1)?.[1]).toMatchObject({ $unset: { executionClaim: '' } });
   });
 
   it('suppresses a duplicate trigger run without enqueueing another job', async () => {

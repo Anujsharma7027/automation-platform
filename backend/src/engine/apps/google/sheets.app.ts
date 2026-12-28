@@ -1,6 +1,7 @@
 import { AppDefinition, AuthContext, StepContext } from '../../core/integration.types';
 import { authorizedRequest } from '../../core/http';
 import { PermanentIntegrationError } from '../../core/errors';
+import { createHash } from 'node:crypto';
 import { driveQueryLiteral, extractGoogleId, GOOGLE_PROVIDER, GOOGLE_SCOPES } from './google.shared';
 
 const API = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -359,7 +360,7 @@ export const sheetsApp: AppDefinition = {
       type: 'polling',
       name: 'New Spreadsheet Row',
       description: 'Triggers when a new row is added to the bottom of a worksheet. Row 1 must contain headers.',
-      inputFields: [spreadsheetField, sheetField],
+      inputFields: [driveField, spreadsheetSelectField, sheetField],
       sample: { row_number: 2, Name: 'Ada Lovelace', Email: 'ada@example.com', values: ['Ada Lovelace', 'ada@example.com'] },
       async poll(context) {
         const [headers = [], ...rows] = await readValues(context.auth, context.input.spreadsheetId, context.input.sheetName);
@@ -368,7 +369,10 @@ export const sheetsApp: AppDefinition = {
           .filter(({ row }) => row.some((cell) => String(cell).trim() !== ''))
           .slice(-WINDOW)
           .reverse();
-        return items.map(({ row, rowNumber }) => ({ id: `row:${rowNumber}`, data: rowObject(headers, row, rowNumber) }));
+        return items.map(({ row, rowNumber }) => {
+          const hash = createHash('sha256').update(JSON.stringify(row)).digest('hex').slice(0, 12);
+          return { id: `row:${rowNumber}:${hash}`, data: rowObject(headers, row, rowNumber) };
+        });
       },
     },
   ],
@@ -469,7 +473,8 @@ export const sheetsApp: AppDefinition = {
       name: 'Update Spreadsheet Row',
       description: 'Overwrites the values of an existing row.',
       inputFields: [
-        spreadsheetField,
+        driveField,
+        spreadsheetSelectField,
         sheetField,
         { key: 'rowNumber', label: 'Row number', type: 'number', required: true },
         { key: 'values', label: 'Row values', type: 'json', required: true, helpText: 'JSON object keyed by header name, or a JSON array in column order.' },
