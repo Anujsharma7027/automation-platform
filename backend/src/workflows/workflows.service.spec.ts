@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { WorkflowsService } from './workflows.service';
 
@@ -17,6 +17,7 @@ function query<T>(value: T) {
 function harness(run: Record<string, unknown> | null) {
   const runs = {
     findOne: jest.fn(() => query(run)),
+    deleteOne: jest.fn(() => ({ exec: jest.fn().mockResolvedValue({ deletedCount: 1 }) })),
   };
   const workflows = {
     findOne: jest.fn(),
@@ -92,5 +93,34 @@ describe('WorkflowsService run reads', () => {
       status: 'queued',
     });
     expect(reconcileBlockedRun).toHaveBeenCalledWith(USER_ID, WORKFLOW_ID, RUN_ID, 'retry_step');
+  });
+
+  it('deletes a finished run only after confirming ownership', async () => {
+    const { service, runs } = harness({
+      _id: new Types.ObjectId(RUN_ID),
+      workflowId: new Types.ObjectId(WORKFLOW_ID),
+      status: 'succeeded',
+    });
+
+    await expect(service.removeRun(USER_ID, WORKFLOW_ID, RUN_ID)).resolves.toEqual({ id: RUN_ID, deleted: true });
+
+    const owner = {
+      _id: new Types.ObjectId(RUN_ID),
+      workflowId: new Types.ObjectId(WORKFLOW_ID),
+      userId: new Types.ObjectId(USER_ID),
+    };
+    expect(runs.findOne).toHaveBeenCalledWith(owner);
+    expect(runs.deleteOne).toHaveBeenCalledWith(owner);
+  });
+
+  it.each(['queued', 'running'])('refuses to delete a %s run', async (status) => {
+    const { service, runs } = harness({
+      _id: new Types.ObjectId(RUN_ID),
+      workflowId: new Types.ObjectId(WORKFLOW_ID),
+      status,
+    });
+
+    await expect(service.removeRun(USER_ID, WORKFLOW_ID, RUN_ID)).rejects.toBeInstanceOf(BadRequestException);
+    expect(runs.deleteOne).not.toHaveBeenCalled();
   });
 });

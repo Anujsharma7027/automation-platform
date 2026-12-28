@@ -93,6 +93,11 @@ export class WorkflowsController {
     return this.workflows.reconcileRun(user.userId, id, runId, dto.action);
   }
 
+  @Delete(':id/runs/:runId')
+  removeRun(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string, @Param('runId') runId: string) {
+    return this.workflows.removeRun(user.userId, id, runId);
+  }
+
   @Get(':id/runs/:runId/status')
   runStatus(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string, @Param('runId') runId: string) {
     return this.workflows.getRunStatus(user.userId, id, runId);

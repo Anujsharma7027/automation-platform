@@ -273,6 +273,9 @@ export const workflowsApi = {
     { method: 'POST', body: JSON.stringify({ action }) },
     true,
   ),
+  deleteRun: (id: string, runId: string) => api<{ id: string; deleted: boolean }>(
+    `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' }, true,
+  ),
   runStatus: (id: string, runId: string) => api<WorkflowRun>(
     `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/status`, {}, true,
   ),

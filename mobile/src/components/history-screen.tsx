@@ -15,11 +15,13 @@ import {
 } from '@/auth/auth-api';
 import { useAuth } from '@/auth/auth-context';
 import { IconifyIcon } from '@/components/iconify-icon';
+import { topApps } from '@/components/dashboard';
+import { ConfirmDialog, ContextMenu, MenuItem } from '@/components/folder-screen';
 import { Fonts } from '@/constants/theme';
 
 type Icon = `${string}:${string}`;
 type DatePreset = 'any' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
-type DateFilter = { key: DatePreset; from?: string; to?: string };
+export type DateFilter = { key: DatePreset; from?: string; to?: string };
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -59,7 +61,7 @@ const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDat
 const endOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
 const shortDate = (d: Date) => d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 
-function dateBounds(filter: DateFilter): { from?: Date; to?: Date } {
+export function dateBounds(filter: DateFilter): { from?: Date; to?: Date } {
   const now = new Date();
   const days = (n: number) => new Date(startOfDay(now).getTime() - n * 86_400_000);
   switch (filter.key) {
@@ -72,7 +74,7 @@ function dateBounds(filter: DateFilter): { from?: Date; to?: Date } {
   }
 }
 
-function dateLabel(filter: DateFilter) {
+export function dateLabel(filter: DateFilter) {
   if (filter.key === 'custom' && filter.from) {
     const from = new Date(filter.from);
     const to = filter.to ? new Date(filter.to) : from;
@@ -82,10 +84,10 @@ function dateLabel(filter: DateFilter) {
 }
 
 const runState = (run: WorkflowRun): 'succeeded' | 'failed' | 'running' | 'blocked' => (run.status === 'queued' || run.status === 'running' ? 'running' : run.status);
-const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+export const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const fullDate = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-function dayLabel(iso: string) {
+export function dayLabel(iso: string) {
   const date = new Date(iso);
   const today = new Date();
   const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -172,6 +174,9 @@ export function HistoryScreen() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [replaying, setReplaying] = useState(false);
   const [toast, setToast] = useState('');
+  const [menu, setMenu] = useState<{ items: MenuItem[]; anchor: { top?: number; bottom?: number; right: number } } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<HistoryRun | null>(null);
+  const { height: winH, width: winW } = useWindowDimensions();
   const request = useRef(0);
   const selecting = selected.size > 0;
 
@@ -185,6 +190,7 @@ export function HistoryScreen() {
   }, [selected.size]);
 
   useEffect(() => { workflowsApi.list().then(setWorkflows).catch(() => undefined); }, []);
+  const workflowIcons = useMemo(() => Object.fromEntries(workflows.map((w) => [w.id, topApps(w) as Icon[]])), [workflows]);
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(search.trim()), 300);
     return () => clearTimeout(timer);
@@ -271,6 +277,26 @@ export function HistoryScreen() {
     void load('silent');
   };
 
+  const deleteRun = async (run: HistoryRun) => {
+    try {
+      await workflowsApi.deleteRun(run.workflowId, run.id);
+      setPage((prev) => (prev ? { ...prev, runs: prev.runs.filter((r) => r.id !== run.id) } : prev));
+      showToast('Run deleted');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not delete this run.');
+    }
+  };
+  const openRunMenu = (run: HistoryRun, x: number, y: number, w: number, h: number) => {
+    const state = runState(run);
+    const deleted = run.workflowName === 'Deleted workflow';
+    const right = Math.max(16, winW - (x + w));
+    const items: MenuItem[] = [{ label: 'View details', icon: 'lucide:file-text', onPress: () => setOpenRun(run) }];
+    if (!deleted && state !== 'running') items.push({ label: 'Replay', icon: 'lucide:rotate-ccw', onPress: () => void replay([run]) });
+    if (!deleted) items.push({ label: 'Open workflow', icon: 'lucide:square-pen', onPress: () => router.push({ pathname: '/canvas', params: { workflowId: run.workflowId } }) });
+    if (state !== 'running') items.push({ label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setConfirmDelete(run) });
+    setMenu({ items, anchor: y + h + 230 > winH ? { bottom: winH - y + 6, right } : { top: y + h + 6, right } });
+  };
+
   const sections = useMemo(() => {
     const groups: { title: string; data: HistoryRun[] }[] = [];
     for (const run of page?.runs ?? []) {
@@ -296,35 +322,35 @@ export function HistoryScreen() {
   const subtitle = selecting ? `of ${runs.length} runs` : `${runs.length}${page?.nextCursor ? '+' : ''} ${runs.length === 1 ? 'run' : 'runs'}`;
 
   const header = <View>
-    <View style={styles.header}>
-      <Animated.Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { opacity: bigFade }]}>{title}</Animated.Text>
+    <View style={historyStyles.header}>
+      <Animated.Text accessibilityRole="header" numberOfLines={1} style={[historyStyles.title, { opacity: bigFade }]}>{title}</Animated.Text>
     </View>
 
     {/* Sits where the Activity page shows its date row. */}
     <Pressable onPressIn={() => setSearchFocused(true)} onPress={() => searchRef.current?.focus()}
       onTouchStart={() => { touchInSearch.current = true; setSearchFocused(true); }}
-      style={[styles.search, searchFocused && styles.searchFocused]}>
+      style={[historyStyles.search, searchFocused && historyStyles.searchFocused]}>
       <IconifyIcon color={searchFocused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
       <TextInput ref={searchRef} accessibilityLabel="Search runs by workflow" autoCorrect={false} onBlur={() => setSearchFocused(false)} onChangeText={setSearch}
         onFocus={() => setSearchFocused(true)} placeholder="Search workflows" placeholderTextColor="#9A9A9A" returnKeyType="search"
-        cursorColor={INK} selectionColor={SELECTION} style={styles.searchInput} value={search} />
-      {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
+        cursorColor={INK} selectionColor={SELECTION} style={historyStyles.searchInput} value={search} />
+      {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={historyStyles.searchClear}>
         <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
       </Pressable> : null}
     </Pressable>
   </View>;
 
   return (
-    <View onTouchStart={blurSearch} style={styles.screen}>
-      <BlurTargetView ref={blurTarget} style={styles.screen}>
+    <View onTouchStart={blurSearch} style={historyStyles.screen}>
+      <BlurTargetView ref={blurTarget} style={historyStyles.screen}>
       <Animated.SectionList
-        ListEmptyComponent={loading ? <View style={styles.state}><ActivityIndicator color={INK} /></View>
+        ListEmptyComponent={loading ? <View style={historyStyles.state}><ActivityIndicator color={INK} /></View>
           : error ? <EmptyState action="Try again" icon="lucide:cloud-off" onAction={() => void load('initial')} text={error} title="Couldn’t load history" />
           : active || debounced ? <EmptyState action="Clear filters" icon="lucide:search-x" onAction={() => { setFilters(NO_FILTERS); setSearch(''); }} text="No runs match. Try a wider date range or another workflow." title="No matching runs" />
           : <EmptyState icon="lucide:history" text="Each time one of your workflows runs, it shows up here with its data and result." title="No runs yet" />}
         ListFooterComponent={loadingMore ? <View style={{ paddingVertical: 20 }}><ActivityIndicator color={INK} /></View> : null}
         ListHeaderComponent={header}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 16), paddingBottom: Math.max(insets.bottom, 16) + 24 }]}
+        contentContainerStyle={[historyStyles.content, { paddingTop: Math.max(insets.top, 16), paddingBottom: Math.max(insets.bottom, 16) + 32 }]}
         keyExtractor={(run) => run.id}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
@@ -334,12 +360,12 @@ export function HistoryScreen() {
         onEndReached={() => void loadMore()}
         onEndReachedThreshold={0.4}
         refreshControl={<RefreshControl onRefresh={() => void load('refresh')} refreshing={refreshing} tintColor={INK} />}
-        renderItem={({ item }) => <RunRow apps={apps} run={item}
+        renderItem={({ item }) => <RunRow apps={apps} run={item} workflowIcons={workflowIcons[item.workflowId]} onMore={(x, y, w, h) => openRunMenu(item, x, y, w, h)}
           onLongPress={() => toggleSelect(item)} onPress={() => (selecting ? toggleSelect(item) : setOpenRun(item))}
           selected={selected.has(item.id)} selecting={selecting} />}
-        renderSectionHeader={({ section }) => <View style={styles.sectionHead}>
-          <Text style={styles.sectionTitle}>{section.title}</Text>
-          <Text style={styles.sectionCount}>{section.data.length}</Text>
+        renderSectionHeader={({ section }) => <View style={historyStyles.sectionHead}>
+          <Text style={historyStyles.sectionTitle}>{section.title}</Text>
+          <Text style={historyStyles.sectionCount}>{section.data.length}</Text>
         </View>}
         sections={sections}
         showsVerticalScrollIndicator={false}
@@ -348,7 +374,7 @@ export function HistoryScreen() {
       </BlurTargetView>
 
       {/* Pinned top bar: frosted backdrop + compact title fade in once the large title scrolls away. */}
-      <View pointerEvents="box-none" style={[styles.topBar, { height: barH }]}>
+      <View pointerEvents="box-none" style={[historyStyles.topBar, { height: barH }]}>
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: barFade }]}>
           <BlurView blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined} blurTarget={Platform.OS === 'android' ? blurTarget : undefined}
             intensity={Platform.OS === 'ios' ? 30 : 24} style={StyleSheet.absoluteFill} tint="light" />
@@ -363,104 +389,115 @@ export function HistoryScreen() {
             <Rect fill="url(#topbar-fade)" height={1} width={1} />
           </Svg>
         </Animated.View>
-        <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
+        <View pointerEvents="box-none" style={[historyStyles.content, historyStyles.header, { marginTop: topPad }]}>
           <Animated.View pointerEvents="none" style={{ opacity: barFade, transform: [{ translateY: barTitleY }] }}>
-            <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
-            <Text numberOfLines={1} style={styles.barSub}>{subtitle}</Text>
+            <Text numberOfLines={1} style={historyStyles.barTitle}>{title}</Text>
+            <Text numberOfLines={1} style={historyStyles.barSub}>{subtitle}</Text>
           </Animated.View>
-          {selecting ? <View style={styles.headerActions}>
-            <Pressable accessibilityLabel={`Replay ${selected.size} selected`} accessibilityRole="button" onPress={() => { if (!replaying) void replay(selectedRuns); }} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+          {selecting ? <View style={historyStyles.headerActions}>
+            <Pressable accessibilityLabel={`Replay ${selected.size} selected`} accessibilityRole="button" onPress={() => { if (!replaying) void replay(selectedRuns); }} style={({ pressed }) => [historyStyles.circle, pressed && historyStyles.pressed]}>
               {replaying ? <ActivityIndicator color={INK} size="small" /> : <IconifyIcon color={INK} name="lucide:rotate-ccw" size={17} />}
             </Pressable>
-            <Pressable accessibilityLabel={allSelected ? 'Deselect all' : 'Select all'} accessibilityRole="button" onPress={() => setSelected(allSelected ? new Set() : new Set(runs.map((run) => run.id)))} style={({ pressed }) => [styles.circle, allSelected && styles.circleOn, pressed && styles.pressed]}>
+            <Pressable accessibilityLabel={allSelected ? 'Deselect all' : 'Select all'} accessibilityRole="button" onPress={() => setSelected(allSelected ? new Set() : new Set(runs.map((run) => run.id)))} style={({ pressed }) => [historyStyles.circle, allSelected && historyStyles.circleOn, pressed && historyStyles.pressed]}>
               <IconifyIcon color={INK} name="lucide:check-check" size={18} />
             </Pressable>
-            <Pressable accessibilityLabel="Cancel selection" accessibilityRole="button" onPress={() => setSelected(new Set())} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+            <Pressable accessibilityLabel="Cancel selection" accessibilityRole="button" onPress={() => setSelected(new Set())} style={({ pressed }) => [historyStyles.circle, pressed && historyStyles.pressed]}>
               <IconifyIcon color={INK} name="lucide:x" size={18} />
             </Pressable>
-          </View> : <View style={styles.headerActions}>
-            <Pressable accessibilityLabel={active ? `Filters, ${active} applied` : 'Filters'} accessibilityRole="button" onPress={() => setFilterOpen(true)} style={({ pressed }) => [styles.circle, active > 0 && styles.circleOn, pressed && styles.pressed]}>
+          </View> : <View style={historyStyles.headerActions}>
+            <Pressable accessibilityLabel={active ? `Filters, ${active} applied` : 'Filters'} accessibilityRole="button" onPress={() => setFilterOpen(true)} style={({ pressed }) => [historyStyles.circle, active > 0 && historyStyles.circleOn, pressed && historyStyles.pressed]}>
               <IconifyIcon color={INK} name="lucide:list-filter" size={18} />
-              {active ? <View pointerEvents="none" style={styles.filterDot} /> : null}
+              {active ? <View pointerEvents="none" style={historyStyles.filterDot} /> : null}
             </Pressable>
-            <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')} style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}>
+            <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')} style={({ pressed }) => [historyStyles.avatar, pressed && historyStyles.pressed]}>
               {user?.avatarUrl && !avatarFailed
-                ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={styles.avatar} />
-                : <View style={styles.avatarFallback}><Text style={styles.avatarText}>{initials}</Text></View>}
+                ? <Image contentFit="cover" onError={() => setAvatarFailed(true)} source={{ uri: user.avatarUrl }} style={historyStyles.avatar} />
+                : <View style={historyStyles.avatarFallback}><Text style={historyStyles.avatarText}>{initials}</Text></View>}
             </Pressable>
           </View>}
         </View>
       </View>
 
-      {toast ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 12) + 8 }]}>
-        <Text style={styles.toastText}>{toast}</Text>
+      {toast ? <View pointerEvents="none" style={[historyStyles.toast, { bottom: Math.max(insets.bottom, 12) + 8 }]}>
+        <Text style={historyStyles.toastText}>{toast}</Text>
       </View> : null}
 
       {filterOpen ? <FilterSheet apps={apps} onApply={setFilters} onClose={() => setFilterOpen(false)} value={filters} workflows={workflows} /> : null}
-      {openRun ? <RunDetailSheet apps={apps} onClose={() => setOpenRun(null)} onReconcile={(run, action) => { setOpenRun(null); void reconcile(run, action); }} onReplay={(run) => { setOpenRun(null); void replay([run]); }} run={openRun} /> : null}
+      {menu ? <ContextMenu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} /> : null}
+      {confirmDelete ? <ConfirmDialog action="Delete" message={`This run of “${confirmDelete.workflowName}” and its data will be removed from history. This can’t be undone.`}
+        onClose={() => setConfirmDelete(null)} onConfirm={() => void deleteRun(confirmDelete)} title="Delete run?" /> : null}
+      {openRun ? <RunDetailSheet apps={apps} onClose={() => setOpenRun(null)}
+        onReconcile={(run, action) => { setOpenRun(null); void reconcile(run, action); }}
+        onReplay={(run) => { setOpenRun(null); void replay([run]); }} run={openRun} /> : null}
     </View>
   );
 }
 
 function StatusBadge({ run }: { run: WorkflowRun }) {
   const state = STATUS[runState(run)];
-  return <View style={[styles.badge, { backgroundColor: state.bg }]}>
+  return <View style={[historyStyles.badge, { backgroundColor: state.bg }]}>
     {runState(run) === 'running' ? <ActivityIndicator color={state.color} size={10} /> : <IconifyIcon color={state.color} name={state.icon} size={11} />}
-    <Text style={[styles.badgeText, { color: state.color }]}>{state.label}</Text>
+    <Text style={[historyStyles.badgeText, { color: state.color }]}>{state.label}</Text>
   </View>;
 }
 
 /** Two-app stack, same as the folder page zap cards. */
 function IconStack({ icons, size = 38 }: { icons: Icon[]; size?: number }) {
-  return <View style={styles.iconStack}>
-    {icons.slice(0, 2).map((icon, i) => <View key={`${icon}-${i}`} style={[styles.appIcon, { borderRadius: size / 2, height: size, width: size }, i > 0 && { marginLeft: -9 }]}>
+  return <View style={historyStyles.iconStack}>
+    {icons.slice(0, 2).map((icon, i) => <View key={`${icon}-${i}`} style={[historyStyles.appIcon, { borderRadius: size / 2, height: size, width: size }, i > 0 && { marginLeft: -9 }]}>
       <IconifyIcon color={icon === 'lucide:zap' ? MUTED : undefined} name={icon} size={Math.round(size * 0.5)} />
     </View>)}
   </View>;
 }
 
-function RunRow({ run, apps, onPress, onLongPress, selected, selecting }: {
-  run: HistoryRun; apps: Record<string, { icon: Icon; name: string }>; onPress: () => void; onLongPress: () => void; selected: boolean; selecting: boolean;
+function RunRow({ run, apps, workflowIcons, onMore, onPress, onLongPress, selected, selecting }: {
+  run: HistoryRun; workflowIcons?: Icon[]; onMore: (x: number, y: number, w: number, h: number) => void; apps: Record<string, { icon: Icon; name: string }>; onPress: () => void; onLongPress: () => void; selected: boolean; selecting: boolean;
 }) {
   const state = runState(run);
   const tone = STATUS[state];
   // Apps the run touched, in step order (trigger first), without repeats.
   const keys = [...new Set(run.steps.map((step) => step.app).filter(Boolean))];
-  const icons = keys.map((key) => apps[key]?.icon).filter(Boolean) as Icon[];
+  const stepIcons = keys.map((key) => apps[key]?.icon).filter(Boolean) as Icon[];
+  // Same two icons Home shows for this workflow, so the run is recognisable at a glance.
+  const icons = workflowIcons ?? stepIcons;
+  const more = useRef<View>(null);
   const names = keys.map((key) => apps[key]?.name ?? prettyOperation(key));
-  const appLabel = names.length > 2 ? `${names.slice(0, 2).join(' → ')} +${names.length - 2}` : names.join(' → ');
   return <Pressable accessibilityHint={selecting ? undefined : 'Opens run details. Long press to select.'} accessibilityLabel={`${run.workflowName}, ${tone.label}${names.length ? `, ${names.join(', ')}` : ''}`}
     accessibilityRole={selecting ? 'checkbox' : 'button'} accessibilityState={selecting ? { checked: selected } : undefined}
     delayLongPress={320} onLongPress={onLongPress} onPress={onPress}
-    style={({ pressed }) => [styles.card, selected && styles.cardOn, pressed && !selected && styles.cardPressed]}>
+    style={({ pressed }) => [historyStyles.card, selected && historyStyles.cardOn, pressed && !selected && historyStyles.cardPressed]}>
     <IconStack icons={icons.length ? icons : ['lucide:zap']} />
-    <View style={styles.cardCopy}>
-      <Text numberOfLines={1} style={styles.cardName}>{run.workflowName}</Text>
-      <View style={styles.cardMetaRow}>
-        {state === 'running' ? <View style={styles.runDot} /> : <View style={[styles.statusDot, { backgroundColor: tone.color }]} />}
-        <Text style={[styles.cardStatus, { color: tone.color }]}>{state === 'running' ? 'Running' : tone.label}</Text>
-        <Text numberOfLines={1} style={styles.cardMeta}> · {time(run.createdAt)}{appLabel ? ` · ${appLabel}` : ''}{run.manual ? ' · Manual' : ''}</Text>
+    <View style={historyStyles.cardCopy}>
+      <Text numberOfLines={1} style={historyStyles.cardName}>{run.workflowName}</Text>
+      <View style={historyStyles.cardMetaRow}>
+        {state === 'running' ? <View style={historyStyles.runDot} /> : <View style={[historyStyles.statusDot, { backgroundColor: tone.color }]} />}
+        <Text style={[historyStyles.cardStatus, { color: tone.color }]}>{state === 'running' ? 'Running' : tone.label}</Text>
+        <Text numberOfLines={1} style={historyStyles.cardMeta}> · {time(run.createdAt)}</Text>
       </View>
-      {run.error ? <Text numberOfLines={1} style={styles.cardError}>{run.error}</Text> : null}
+      {run.error ? <Text numberOfLines={1} style={historyStyles.cardError}>{run.error}</Text> : null}
     </View>
-    {selecting ? <View style={[styles.check, selected && styles.checkOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={14} /> : null}</View> : null}
+    {selecting ? <View style={[historyStyles.check, selected && historyStyles.checkOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={14} /> : null}</View>
+      : <Pressable accessibilityLabel={`More actions for ${run.workflowName}`} hitSlop={8} onPress={() => more.current?.measureInWindow(onMore)} ref={more}
+        style={({ pressed }) => [historyStyles.more, pressed && historyStyles.morePressed]}>
+        <IconifyIcon color="#6E6E73" name="lucide:ellipsis-vertical" size={17} />
+      </Pressable>}
   </Pressable>;
 }
 
-function EmptyState({ icon, title, text, action, onAction }: { icon: Icon; title: string; text: string; action?: string; onAction?: () => void }) {
-  return <View style={styles.state}>
-    <View style={styles.stateIcon}><IconifyIcon color={INK} name={icon} size={22} /></View>
-    <Text style={styles.stateTitle}>{title}</Text>
-    <Text style={styles.stateText}>{text}</Text>
-    {action ? <Pressable accessibilityRole="button" onPress={onAction} style={({ pressed }) => [styles.stateBtn, pressed && styles.pressed]}>
-      <Text style={styles.stateBtnText}>{action}</Text>
+export function EmptyState({ icon, title, text, action, onAction }: { icon: Icon; title: string; text: string; action?: string; onAction?: () => void }) {
+  return <View style={historyStyles.state}>
+    <View style={historyStyles.stateIcon}><IconifyIcon color={INK} name={icon} size={22} /></View>
+    <Text style={historyStyles.stateTitle}>{title}</Text>
+    <Text style={historyStyles.stateText}>{text}</Text>
+    {action ? <Pressable accessibilityRole="button" onPress={onAction} style={({ pressed }) => [historyStyles.stateBtn, pressed && historyStyles.pressed]}>
+      <Text style={historyStyles.stateBtnText}>{action}</Text>
     </Pressable> : null}
   </View>;
 }
 
 /** Floating card sheet, same shape as the canvas drawers. */
 /** Floating card sheet, same shape as the canvas drawers. Drag the top edge down to dismiss. */
-function Sheet({ onClose, children, tall = false, height, onBack }: {
+export function Sheet({ onClose, children, tall = false, height, onBack }: {
   onClose: () => void; children: (close: () => void) => React.ReactNode; tall?: boolean; height?: number;
   /** Return true when the back press was handled inside the sheet (e.g. leaving a sub-page). */
   onBack?: () => boolean;
@@ -490,59 +527,59 @@ function Sheet({ onClose, children, tall = false, height, onBack }: {
   }), [drag, onClose]);
   const dragY = drag.interpolate({ inputRange: [0, 800], outputRange: [0, 800], extrapolateLeft: 'clamp' });
   return <Modal animationType="none" onRequestClose={() => { if (!backRef.current?.()) close(); }} statusBarTranslucent transparent visible>
-    <Animated.View style={[styles.scrim, { opacity: Animated.multiply(anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] }), drag.interpolate({ inputRange: [0, 400], outputRange: [1, 0.2], extrapolate: 'clamp' })) }]}>
+    <Animated.View style={[historyStyles.scrim, { opacity: Animated.multiply(anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] }), drag.interpolate({ inputRange: [0, 400], outputRange: [1, 0.2], extrapolate: 'clamp' })) }]}>
       <Pressable accessibilityLabel="Close" onPress={close} style={{ flex: 1 }} />
     </Animated.View>
-    <Animated.View style={[styles.sheet, tall && styles.sheetTall, height ? { height } : null, { bottom: Math.max(insets.bottom, 8), transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [700, 0] }) }, { translateY: dragY }] }]}>
-      <View {...pan.panHandlers} accessibilityHint="Drag down to close" style={styles.grabberZone}><View style={styles.grabber} /></View>
+    <Animated.View style={[historyStyles.sheet, tall && historyStyles.sheetTall, height ? { height } : null, { bottom: Math.max(insets.bottom, 8), transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [700, 0] }) }, { translateY: dragY }] }]}>
+      <View {...pan.panHandlers} accessibilityHint="Drag down to close" style={historyStyles.grabberZone}><View style={historyStyles.grabber} /></View>
       {children(close)}
     </Animated.View>
   </Modal>;
 }
 
-function SheetHeader({ title, action, onAction, onBack }: { title: string; action?: string; onAction?: () => void; onBack?: () => void }) {
-  return <View style={styles.sheetHead}>
-    {onBack ? <Pressable accessibilityLabel="Back" hitSlop={8} onPress={onBack} style={styles.sheetBack}>
+export function SheetHeader({ title, action, onAction, onBack }: { title: string; action?: string; onAction?: () => void; onBack?: () => void }) {
+  return <View style={historyStyles.sheetHead}>
+    {onBack ? <Pressable accessibilityLabel="Back" hitSlop={8} onPress={onBack} style={historyStyles.sheetBack}>
       <IconifyIcon color={INK} name="lucide:chevron-left" size={20} />
     </Pressable> : null}
-    <Text numberOfLines={1} style={styles.sheetTitle}>{title}</Text>
-    {action ? <Pressable accessibilityRole="button" hitSlop={8} onPress={onAction}><Text style={styles.sheetAction}>{action}</Text></Pressable> : null}
+    <Text numberOfLines={1} style={historyStyles.sheetTitle}>{title}</Text>
+    {action ? <Pressable accessibilityRole="button" hitSlop={8} onPress={onAction}><Text style={historyStyles.sheetAction}>{action}</Text></Pressable> : null}
   </View>;
 }
 
 function Check({ on, round = false }: { on: boolean; round?: boolean }) {
-  if (round) return <View style={[styles.radio, on && styles.radioOn]}>{on ? <View style={styles.radioDot} /> : null}</View>;
-  return <View style={[styles.checkbox, on && styles.checkboxOn]}>{on ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}</View>;
+  if (round) return <View style={[historyStyles.radio, on && historyStyles.radioOn]}>{on ? <View style={historyStyles.radioDot} /> : null}</View>;
+  return <View style={[historyStyles.checkbox, on && historyStyles.checkboxOn]}>{on ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={13} /> : null}</View>;
 }
 
 /** Plain list row: label (and optional hint) left, control right, hairline between rows. */
-function ListRow({ label, hint, dot, icon, selected, onPress, round = false, last = false }: {
+export function ListRow({ label, hint, dot, icon, selected, onPress, round = false, last = false }: {
   label: string; hint?: string; dot?: string; icon?: Icon; selected: boolean; onPress: () => void; round?: boolean; last?: boolean;
 }) {
   return <Pressable accessibilityRole={round ? 'radio' : 'checkbox'} accessibilityState={round ? { selected } : { checked: selected }} onPress={onPress}
-    style={({ pressed }) => [styles.listRow, !last && styles.listRowBorder, pressed && { opacity: 0.55 }]}>
-    {dot ? <View style={[styles.listDot, { backgroundColor: dot }]} /> : null}
-    {icon ? <View style={styles.listIcon}><IconifyIcon name={icon} size={18} /></View> : null}
+    style={({ pressed }) => [historyStyles.listRow, !last && historyStyles.listRowBorder, pressed && { opacity: 0.55 }]}>
+    {dot ? <View style={[historyStyles.listDot, { backgroundColor: dot }]} /> : null}
+    {icon ? <View style={historyStyles.listIcon}><IconifyIcon name={icon} size={18} /></View> : null}
     <View style={{ flex: 1, minWidth: 0 }}>
-      <Text numberOfLines={1} style={[styles.listText, selected && styles.listTextOn]}>{label}</Text>
-      {hint ? <Text numberOfLines={1} style={styles.listHint}>{hint}</Text> : null}
+      <Text numberOfLines={1} style={[historyStyles.listText, selected && historyStyles.listTextOn]}>{label}</Text>
+      {hint ? <Text numberOfLines={1} style={historyStyles.listHint}>{hint}</Text> : null}
     </View>
     <Check on={selected} round={round} />
   </Pressable>;
 }
 
-function FilterSection({ title, action, onAction, children, last = false }: { title: string; action?: ReactNode; onAction?: () => void; children?: ReactNode; last?: boolean }) {
+export function FilterSection({ title, action, onAction, children, last = false }: { title: string; action?: ReactNode; onAction?: () => void; children?: ReactNode; last?: boolean }) {
   const body = <>
-    <View style={styles.fSectionHead}>
-      <Text accessibilityRole="header" style={styles.fSectionTitle}>{title}</Text>
+    <View style={historyStyles.fSectionHead}>
+      <Text accessibilityRole="header" style={historyStyles.fSectionTitle}>{title}</Text>
       {action}
     </View>
     {children}
   </>;
   // Sections that open a page are tappable anywhere, not just on the "View all" link.
   return onAction
-    ? <Pressable accessibilityRole="button" onPress={onAction} style={({ pressed }) => [styles.fSection, last && { borderBottomWidth: 0 }, pressed && { opacity: 0.6 }]}>{body}</Pressable>
-    : <View style={[styles.fSection, last && { borderBottomWidth: 0 }]}>{body}</View>;
+    ? <Pressable accessibilityRole="button" onPress={onAction} style={({ pressed }) => [historyStyles.fSection, last && { borderBottomWidth: 0 }, pressed && { opacity: 0.6 }]}>{body}</Pressable>
+    : <View style={[historyStyles.fSection, last && { borderBottomWidth: 0 }]}>{body}</View>;
 }
 
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -585,14 +622,14 @@ function FilterSheet({ value, workflows, apps, onApply, onClose }: { value: Filt
   const { height: screenH } = useWindowDimensions();
   const sheetHeight = Math.min(590, Math.round(screenH * 0.8));
   return <Sheet height={sheetHeight} onBack={() => { if (onMain) return false; go('main'); return true; }} onClose={onClose}>{(close) => <>
-    <Animated.View style={[onMain ? pageStyle : null, { flex: 1 }, !onMain && styles.hidden]}>
+    <Animated.View style={[onMain ? pageStyle : null, { flex: 1 }, !onMain && historyStyles.hidden]}>
       <SheetHeader action={count ? 'Reset' : undefined} onAction={() => setDraft(NO_FILTERS)} title="Filters" />
       <ScrollView contentContainerStyle={{ paddingBottom: 8 }} showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
         <FilterSection title="Date">
           <Pressable accessibilityHint="Opens a calendar to pick a date range" accessibilityRole="button" onPress={() => go('calendar')}
-            style={({ pressed }) => [styles.dateField, hasDate && styles.dateFieldOn, pressed && styles.pressed]}>
-            <Text numberOfLines={1} style={[styles.dateFieldText, !hasDate && { color: '#9A9A9A' }]}>{hasDate ? dateLabel(draft.date) : 'Any time'}</Text>
-            {hasDate ? <Pressable accessibilityLabel="Clear date" hitSlop={10} onPress={() => setDraft({ ...draft, date: { key: 'any' } })} style={styles.searchClear}>
+            style={({ pressed }) => [historyStyles.dateField, hasDate && historyStyles.dateFieldOn, pressed && historyStyles.pressed]}>
+            <Text numberOfLines={1} style={[historyStyles.dateFieldText, !hasDate && { color: '#9A9A9A' }]}>{hasDate ? dateLabel(draft.date) : 'Any time'}</Text>
+            {hasDate ? <Pressable accessibilityLabel="Clear date" hitSlop={10} onPress={() => setDraft({ ...draft, date: { key: 'any' } })} style={historyStyles.searchClear}>
               <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
             </Pressable> : null}
             <IconifyIcon color={hasDate ? ACCENT : '#7A7A7A'} name="lucide:calendar" size={18} />
@@ -604,27 +641,27 @@ function FilterSheet({ value, workflows, apps, onApply, onClose }: { value: Filt
             onPress={() => setDraft({ ...draft, status: o.key })} round selected={draft.status === o.key} />)}
         </FilterSection>
 
-        <FilterSection action={<View style={styles.fLink}><Text style={styles.fLinkText}>View all</Text><IconifyIcon color={INK} name="lucide:chevron-right" size={16} /></View>}
+        <FilterSection action={<View style={historyStyles.fLink}><Text style={historyStyles.fLinkText}>View all</Text><IconifyIcon color={INK} name="lucide:chevron-right" size={16} /></View>}
           onAction={() => go('workflows')} title="Workflows">
-          {picked.length ? <ScrollView contentContainerStyle={styles.tagRow} horizontal showsHorizontalScrollIndicator={false} style={styles.tagScroll}>
+          {picked.length ? <ScrollView contentContainerStyle={historyStyles.tagRow} horizontal showsHorizontalScrollIndicator={false} style={historyStyles.tagScroll}>
             {picked.map((w) => <Pressable accessibilityLabel={`Remove ${w.name}`} key={w.id} onPress={() => setDraft({ ...draft, workflowIds: draft.workflowIds.filter((x) => x !== w.id) })}
-              style={({ pressed }) => [styles.tag, pressed && styles.pressed]}>
+              style={({ pressed }) => [historyStyles.tag, pressed && historyStyles.pressed]}>
               <IconifyIcon name={(w.trigger && apps[w.trigger.app]?.icon) || 'lucide:workflow'} size={14} />
-              <Text numberOfLines={1} style={styles.tagText}>{w.name}</Text>
+              <Text numberOfLines={1} style={historyStyles.tagText}>{w.name}</Text>
               <IconifyIcon color="#8A8A8A" name="lucide:x" size={13} />
             </Pressable>)}
-          </ScrollView> : <Text style={styles.fHint}>All workflows</Text>}
+          </ScrollView> : <Text style={historyStyles.fHint}>All workflows</Text>}
         </FilterSection>
 
-        <FilterSection action={<View style={styles.fLink}><View style={styles.soonPill}><Text style={styles.soonText}>Soon</Text></View><IconifyIcon color={MUTED} name="lucide:chevron-right" size={16} /></View>}
+        <FilterSection action={<View style={historyStyles.fLink}><View style={historyStyles.soonPill}><Text style={historyStyles.soonText}>Soon</Text></View><IconifyIcon color={MUTED} name="lucide:chevron-right" size={16} /></View>}
           last onAction={() => go('folders')} title="Folders">
-          <Text style={styles.fHint}>All folders</Text>
+          <Text style={historyStyles.fHint}>All folders</Text>
         </FilterSection>
       </ScrollView>
       <SheetFooter onPrimary={() => { onApply(draft); close(); }} primary={count ? `Show results · ${count} ${count === 1 ? 'filter' : 'filters'}` : 'Show results'} />
     </Animated.View>
 
-    {sub ? <Animated.View style={[onMain ? null : pageStyle, { flex: 1 }, onMain && styles.hidden]}>
+    {sub ? <Animated.View style={[onMain ? null : pageStyle, { flex: 1 }, onMain && historyStyles.hidden]}>
     {sub === 'calendar' ? <CalendarRange onBack={() => go('main')} onDone={(date) => { setDraft({ ...draft, date }); go('main'); }} value={draft.date} /> : null}
     {sub === 'workflows' ? <WorkflowPicker apps={apps} onBack={() => go('main')} onDone={(ids) => { setDraft({ ...draft, workflowIds: ids }); go('main'); }} value={draft.workflowIds} workflows={workflows} /> : null}
     {sub === 'folders' ? <FoldersPage onBack={() => go('main')} /> : null}
@@ -632,10 +669,10 @@ function FilterSheet({ value, workflows, apps, onApply, onClose }: { value: Filt
   </>}</Sheet>;
 }
 
-function SheetFooter({ primary, onPrimary, disabled }: { primary: string; onPrimary: () => void; disabled?: boolean }) {
-  return <View style={styles.sheetFooter}>
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPrimary} style={({ pressed }) => [styles.primaryBtn, disabled && { opacity: 0.4 }, pressed && styles.pressed]}>
-      <Text style={styles.primaryText}>{primary}</Text>
+export function SheetFooter({ primary, onPrimary, disabled }: { primary: string; onPrimary: () => void; disabled?: boolean }) {
+  return <View style={historyStyles.sheetFooter}>
+    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPrimary} style={({ pressed }) => [historyStyles.primaryBtn, disabled && { opacity: 0.4 }, pressed && historyStyles.pressed]}>
+      <Text style={historyStyles.primaryText}>{primary}</Text>
     </Pressable>
   </View>;
 }
@@ -643,7 +680,7 @@ function SheetFooter({ primary, onPrimary, disabled }: { primary: string; onPrim
 const sameDay = (a: Date, b: Date) => a.getTime() === b.getTime();
 
 /** Light range calendar: month pill with arrows, round endpoints and a tinted band between them. */
-function CalendarRange({ value, onDone, onBack }: { value: DateFilter; onDone: (value: DateFilter) => void; onBack: () => void }) {
+export function CalendarRange({ value, onDone, onBack }: { value: DateFilter; onDone: (value: DateFilter) => void; onBack: () => void }) {
   const initial = dateBounds(value);
   const today = startOfDay(new Date());
   const [from, setFrom] = useState<Date | null>(initial.from ? startOfDay(initial.from) : null);
@@ -681,38 +718,38 @@ function CalendarRange({ value, onDone, onBack }: { value: DateFilter; onDone: (
   };
 
   return <>
-    <View style={styles.calHeader}>
-      <Pressable accessibilityLabel="Back to filters" hitSlop={6} onPress={onBack} style={({ pressed }) => [styles.calRound, pressed && styles.pressed]}>
+    <View style={historyStyles.calHeader}>
+      <Pressable accessibilityLabel="Back to filters" hitSlop={6} onPress={onBack} style={({ pressed }) => [historyStyles.calRound, pressed && historyStyles.pressed]}>
         <IconifyIcon color={INK} name="lucide:chevron-left" size={18} />
       </Pressable>
-      <Text style={styles.calTitle}>Date range</Text>
-      {from ? <Pressable accessibilityLabel="Clear dates" hitSlop={6} onPress={() => { setFrom(null); setTo(null); setPreset('any'); }} style={({ pressed }) => [styles.calRound, pressed && styles.pressed]}>
+      <Text style={historyStyles.calTitle}>Date range</Text>
+      {from ? <Pressable accessibilityLabel="Clear dates" hitSlop={6} onPress={() => { setFrom(null); setTo(null); setPreset('any'); }} style={({ pressed }) => [historyStyles.calRound, pressed && historyStyles.pressed]}>
         <IconifyIcon color={INK} name="lucide:x" size={16} />
       </Pressable> : <View style={{ width: 36 }} />}
     </View>
 
-    <ScrollView contentContainerStyle={styles.presetRow} horizontal showsHorizontalScrollIndicator={false} style={styles.presetScroll}>
+    <ScrollView contentContainerStyle={historyStyles.presetRow} horizontal showsHorizontalScrollIndicator={false} style={historyStyles.presetScroll}>
       {DATE_PRESETS.filter((p) => p.key !== 'any').map((p) => <Pressable accessibilityRole="button" accessibilityState={{ selected: preset === p.key }} key={p.key}
-        onPress={() => applyPreset(p.key as Exclude<DatePreset, 'custom' | 'any'>)} style={({ pressed }) => [styles.preset, preset === p.key && styles.presetOn, pressed && styles.pressed]}>
-        <Text style={[styles.presetText, preset === p.key && styles.presetTextOn]}>{p.label}</Text>
+        onPress={() => applyPreset(p.key as Exclude<DatePreset, 'custom' | 'any'>)} style={({ pressed }) => [historyStyles.preset, preset === p.key && historyStyles.presetOn, pressed && historyStyles.pressed]}>
+        <Text style={[historyStyles.presetText, preset === p.key && historyStyles.presetTextOn]}>{p.label}</Text>
       </Pressable>)}
     </ScrollView>
 
-    <View style={styles.calMonthBar}>
-      <Pressable accessibilityLabel="Previous month" hitSlop={10} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} style={styles.calNav}>
+    <View style={historyStyles.calMonthBar}>
+      <Pressable accessibilityLabel="Previous month" hitSlop={10} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} style={historyStyles.calNav}>
         <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
       </Pressable>
-      <Text style={styles.calMonth}>{month.toLocaleDateString([], { month: 'long', year: 'numeric' })}</Text>
+      <Text style={historyStyles.calMonth}>{month.toLocaleDateString([], { month: 'long', year: 'numeric' })}</Text>
       <Pressable accessibilityLabel="Next month" disabled={atCurrentMonth} hitSlop={10} onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
-        style={[styles.calNav, atCurrentMonth && { opacity: 0.25 }]}>
+        style={[historyStyles.calNav, atCurrentMonth && { opacity: 0.25 }]}>
         <IconifyIcon color={INK} name="lucide:arrow-right" size={18} />
       </Pressable>
     </View>
 
-    <View style={styles.calGrid}>
-      {WEEK.map((d) => <Text key={d} style={styles.calWeekday}>{d}</Text>)}
+    <View style={historyStyles.calGrid}>
+      {WEEK.map((d) => <Text key={d} style={historyStyles.calWeekday}>{d}</Text>)}
       {cells.map(({ date: day, inMonth }) => {
-        if (!inMonth) return <View key={day.toISOString()} style={styles.calCell} />;
+        if (!inMonth) return <View key={day.toISOString()} style={historyStyles.calCell} />;
         const future = day > today;
         const isStart = !!from && sameDay(day, from);
         const isEnd = !!end && sameDay(day, end);
@@ -720,18 +757,18 @@ function CalendarRange({ value, onDone, onBack }: { value: DateFilter; onDone: (
         const ranged = !!from && !!to && !sameDay(from, to);
         const between = ranged && day > from! && day < to!;
         const isToday = sameDay(day, today);
-        return <View key={day.toISOString()} style={styles.calCell}>
-          {between ? <View style={styles.calBand} /> : null}
-          {ranged && isStart ? <View style={[styles.calBand, styles.calBandStart]} /> : null}
-          {ranged && isEnd ? <View style={[styles.calBand, styles.calBandEnd]} /> : null}
+        return <View key={day.toISOString()} style={historyStyles.calCell}>
+          {between ? <View style={historyStyles.calBand} /> : null}
+          {ranged && isStart ? <View style={[historyStyles.calBand, historyStyles.calBandStart]} /> : null}
+          {ranged && isEnd ? <View style={[historyStyles.calBand, historyStyles.calBandEnd]} /> : null}
           <Pressable accessibilityLabel={day.toDateString()} accessibilityState={{ selected: picked, disabled: future }} disabled={future} onPress={() => pick(day)}
-            style={({ pressed }) => [styles.calDay, isToday && !picked && styles.calDayToday, picked && styles.calDayOn, pressed && !picked && { backgroundColor: '#F1F1F3' }]}>
-            <Text style={[styles.calDayText, future && { color: '#D0D0D4' }, between && { color: '#1E4FC2' }, picked && styles.calDayTextOn]}>{day.getDate()}</Text>
+            style={({ pressed }) => [historyStyles.calDay, isToday && !picked && historyStyles.calDayToday, picked && historyStyles.calDayOn, pressed && !picked && { backgroundColor: '#F1F1F3' }]}>
+            <Text style={[historyStyles.calDayText, future && { color: '#D0D0D4' }, between && { color: '#1E4FC2' }, picked && historyStyles.calDayTextOn]}>{day.getDate()}</Text>
           </Pressable>
         </View>;
       })}
     </View>
-    <Text style={styles.calNote}>{from ? (to && !sameDay(from, to) ? `${shortDate(from)} – ${shortDate(to)}` : `${shortDate(from)} · tap an end day`) : 'Tap a start day, then an end day'}</Text>
+    <Text style={historyStyles.calNote}>{from ? (to && !sameDay(from, to) ? `${shortDate(from)} – ${shortDate(to)}` : `${shortDate(from)} · tap an end day`) : 'Tap a start day, then an end day'}</Text>
     <View style={{ flex: 1 }} />
     <SheetFooter disabled={!from} onPrimary={done} primary="Apply dates" />
   </>;
@@ -756,18 +793,18 @@ function WorkflowPicker({ workflows, apps, value, onDone, onBack }: {
 
   return <>
     <SheetHeader action={picked.size ? 'Clear' : undefined} onAction={() => setPicked(new Set())} onBack={onBack} title="Workflows" />
-    <View style={styles.sheetSearch}>
+    <View style={historyStyles.sheetSearch}>
       <IconifyIcon color="#9A9A9A" name="lucide:search" size={16} />
-      <TextInput autoCorrect={false} onChangeText={setQuery} placeholder="Search workflows" placeholderTextColor="#9A9A9A" selectionColor={ACCENT} style={styles.searchInput} value={query} />
+      <TextInput autoCorrect={false} onChangeText={setQuery} placeholder="Search workflows" placeholderTextColor="#9A9A9A" selectionColor={ACCENT} style={historyStyles.searchInput} value={query} />
     </View>
-    {shown.length ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: allShown }} onPress={toggleAll} style={styles.selectAllRow}>
-      <Text style={styles.selectAllText}>{picked.size ? `${picked.size} selected` : `${shown.length} ${shown.length === 1 ? 'workflow' : 'workflows'}`}</Text>
-      <Text style={styles.selectAllLink}>{allShown ? 'Deselect all' : 'Select all'}</Text>
+    {shown.length ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: allShown }} onPress={toggleAll} style={historyStyles.selectAllRow}>
+      <Text style={historyStyles.selectAllText}>{picked.size ? `${picked.size} selected` : `${shown.length} ${shown.length === 1 ? 'workflow' : 'workflows'}`}</Text>
+      <Text style={historyStyles.selectAllLink}>{allShown ? 'Deselect all' : 'Select all'}</Text>
     </Pressable> : null}
     <ScrollView contentContainerStyle={{ paddingBottom: 4 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
       {shown.map((w, i) => <ListRow hint={WORKFLOW_STATE[w.status]} icon={(w.trigger && apps[w.trigger.app]?.icon) || 'lucide:workflow'} key={w.id}
         label={w.name} last={i === shown.length - 1} onPress={() => toggle(w.id)} selected={picked.has(w.id)} />)}
-      {!shown.length ? <Text style={[styles.stateText, { marginTop: 24 }]}>{workflows.length ? `No workflows match “${query.trim()}”.` : 'You have no workflows yet.'}</Text> : null}
+      {!shown.length ? <Text style={[historyStyles.stateText, { marginTop: 24 }]}>{workflows.length ? `No workflows match “${query.trim()}”.` : 'You have no workflows yet.'}</Text> : null}
     </ScrollView>
     <SheetFooter onPrimary={() => onDone([...picked])} primary={picked.size ? `Select ${picked.size} ${picked.size === 1 ? 'workflow' : 'workflows'}` : 'All workflows'} />
   </>;
@@ -777,15 +814,15 @@ function WorkflowPicker({ workflows, apps, value, onDone, onBack }: {
 function FoldersPage({ onBack }: { onBack: () => void }) {
   return <>
     <SheetHeader onBack={onBack} title="Folders" />
-    <View style={[styles.folderEmpty, { flex: 1, justifyContent: 'center' }]}>
-      <View style={styles.folderArt}>
-        <View style={[styles.folderTile, { transform: [{ rotate: '-8deg' }, { translateX: -14 }] }]}><IconifyIcon color="#B5B5B5" name="lucide:folder" size={22} /></View>
-        <View style={[styles.folderTile, styles.folderTileFront]}><IconifyIcon color={INK} name="lucide:folder-open" size={24} /></View>
-        <View style={[styles.folderTile, { transform: [{ rotate: '8deg' }, { translateX: 14 }] }]}><IconifyIcon color="#B5B5B5" name="lucide:folder" size={22} /></View>
+    <View style={[historyStyles.folderEmpty, { flex: 1, justifyContent: 'center' }]}>
+      <View style={historyStyles.folderArt}>
+        <View style={[historyStyles.folderTile, { transform: [{ rotate: '-8deg' }, { translateX: -14 }] }]}><IconifyIcon color="#B5B5B5" name="lucide:folder" size={22} /></View>
+        <View style={[historyStyles.folderTile, historyStyles.folderTileFront]}><IconifyIcon color={INK} name="lucide:folder-open" size={24} /></View>
+        <View style={[historyStyles.folderTile, { transform: [{ rotate: '8deg' }, { translateX: 14 }] }]}><IconifyIcon color="#B5B5B5" name="lucide:folder" size={22} /></View>
       </View>
-      <View style={styles.soonPill}><Text style={styles.soonText}>Coming soon</Text></View>
-      <Text style={styles.stateTitle}>Organise workflows into folders</Text>
-      <Text style={styles.stateText}>Group related workflows, then filter history by folder to see every run for a project or team at once.</Text>
+      <View style={historyStyles.soonPill}><Text style={historyStyles.soonText}>Coming soon</Text></View>
+      <Text style={historyStyles.stateTitle}>Organise workflows into folders</Text>
+      <Text style={historyStyles.stateText}>Group related workflows, then filter history by folder to see every run for a project or team at once.</Text>
     </View>
     <SheetFooter onPrimary={onBack} primary="Back to filters" />
   </>;
@@ -814,20 +851,20 @@ function RunDetailSheet({ run: summary, apps, onClose, onReplay, onReconcile }: 
   const deleted = summary.workflowName === 'Deleted workflow';
 
   return <Sheet onClose={onClose} tall>{(close) => <>
-    <View style={styles.detailHead}>
+    <View style={historyStyles.detailHead}>
       <StatusBadge run={shown} />
-      <Text numberOfLines={2} style={styles.detailTitle}>{summary.workflowName}</Text>
-      <Text style={styles.detailMeta}>{fullDate(shown.createdAt)}{took ? ` · ${took}` : ''}{shown.manual ? ' · Manual run' : ''}</Text>
+      <Text numberOfLines={2} style={historyStyles.detailTitle}>{summary.workflowName}</Text>
+      <Text style={historyStyles.detailMeta}>{fullDate(shown.createdAt)}{took ? ` · ${took}` : ''}{shown.manual ? ' · Manual run' : ''}</Text>
     </View>
 
     <ScrollView contentContainerStyle={{ paddingBottom: 12 }} showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
-      {shown.error ? <View style={styles.errorCard}>
+      {shown.error ? <View style={historyStyles.errorCard}>
         <IconifyIcon color={STATUS.failed.color} name="lucide:circle-alert" size={16} />
-        <Text style={styles.errorText}>{shown.error}</Text>
+        <Text style={historyStyles.errorText}>{shown.error}</Text>
       </View> : null}
 
-      <Text style={styles.detailLabel}>Steps</Text>
-      <View style={styles.timeline}>
+      <Text style={historyStyles.detailLabel}>Steps</Text>
+      <View style={historyStyles.timeline}>
         <StepCard data={run?.triggerData} dataLabel="Data out" expanded={open === 'trigger'} icon="lucide:zap" loading={!run && !error}
           onToggle={() => setOpen(open === 'trigger' ? null : 'trigger')} status="succeeded" subtitle="Trigger" title="Trigger event" />
         {shown.steps.map((step, index) => {
@@ -837,28 +874,28 @@ function RunDetailSheet({ run: summary, apps, onClose, onReplay, onReconcile }: 
             status={step.status} subtitle={`Step ${index + 1} · ${app?.name ?? prettyOperation(step.app)}`} title={prettyOperation(step.operation)} />;
         })}
       </View>
-      {error ? <Text style={[styles.stateText, { marginTop: 12 }]}>{error}</Text> : null}
+      {error ? <Text style={[historyStyles.stateText, { marginTop: 12 }]}>{error}</Text> : null}
     </ScrollView>
 
-    <View style={styles.detailActions}>
+    <View style={historyStyles.detailActions}>
       {state === 'blocked' && !deleted ? <>
         <Pressable accessibilityRole="button" onPress={() => onReconcile(summary, 'mark_failed')}
-          style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
-          <Text style={styles.secondaryText}>Mark failed</Text>
+          style={({ pressed }) => [historyStyles.secondaryBtn, pressed && historyStyles.pressed]}>
+          <Text style={historyStyles.secondaryText}>Mark failed</Text>
         </Pressable>
         <Pressable accessibilityRole="button" onPress={() => onReconcile(summary, 'retry_step')}
-          style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}>
+          style={({ pressed }) => [historyStyles.primaryBtn, pressed && historyStyles.pressed]}>
           <IconifyIcon color="#FFFFFF" name="lucide:rotate-ccw" size={16} />
-          <Text style={styles.primaryText}>Retry step</Text>
+          <Text style={historyStyles.primaryText}>Retry step</Text>
         </Pressable>
       </> : <>
         {!deleted ? <Pressable accessibilityRole="button" onPress={() => { close(); router.push({ pathname: '/canvas', params: { workflowId: summary.workflowId } }); }}
-          style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
-          <Text style={styles.secondaryText}>Open workflow</Text>
+          style={({ pressed }) => [historyStyles.secondaryBtn, pressed && historyStyles.pressed]}>
+          <Text style={historyStyles.secondaryText}>Open workflow</Text>
         </Pressable> : null}
-        {!deleted && state !== 'running' ? <Pressable accessibilityRole="button" onPress={() => onReplay(summary)} style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}>
+        {!deleted && state !== 'running' ? <Pressable accessibilityRole="button" onPress={() => onReplay(summary)} style={({ pressed }) => [historyStyles.primaryBtn, pressed && historyStyles.pressed]}>
           <IconifyIcon color="#FFFFFF" name="lucide:rotate-ccw" size={16} />
-          <Text style={styles.primaryText}>Replay</Text>
+          <Text style={historyStyles.primaryText}>Replay</Text>
         </Pressable> : null}
       </>}
     </View>
@@ -870,18 +907,18 @@ function StepCard({ title, subtitle, status, icon, appIcon, data, input, dataLab
   input?: Record<string, unknown>; dataLabel: string; error?: string; attempts?: number; expanded: boolean; onToggle: () => void; loading: boolean;
 }) {
   const s = STEP_STATUS[status];
-  return <View style={styles.step}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={onToggle} style={styles.stepHead}>
-      <View style={styles.stepIcon}><IconifyIcon color={appIcon ? undefined : INK} name={appIcon ?? icon ?? 'lucide:box'} size={18} /></View>
+  return <View style={historyStyles.step}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={onToggle} style={historyStyles.stepHead}>
+      <View style={historyStyles.stepIcon}><IconifyIcon color={appIcon ? undefined : INK} name={appIcon ?? icon ?? 'lucide:box'} size={18} /></View>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={styles.stepTitle}>{title}</Text>
-        <Text numberOfLines={1} style={styles.stepSub}>{subtitle}{attempts && attempts > 1 ? ` · ${attempts} attempts` : ''}</Text>
+        <Text numberOfLines={1} style={historyStyles.stepTitle}>{title}</Text>
+        <Text numberOfLines={1} style={historyStyles.stepSub}>{subtitle}{attempts && attempts > 1 ? ` · ${attempts} attempts` : ''}</Text>
       </View>
       <IconifyIcon color={s.color} name={s.icon} size={18} />
       <IconifyIcon color={MUTED} name={expanded ? 'lucide:chevron-up' : 'lucide:chevron-down'} size={16} />
     </Pressable>
-    {expanded ? <View style={styles.stepBody}>
-      {error ? <Text style={styles.stepError}>{error}</Text> : null}
+    {expanded ? <View style={historyStyles.stepBody}>
+      {error ? <Text style={historyStyles.stepError}>{error}</Text> : null}
       {loading ? <ActivityIndicator color={INK} style={{ marginVertical: 10 }} /> : <>
         {input ? <DataTable data={input} label="Data in" /> : null}
         <DataTable data={data} label={dataLabel} />
@@ -893,18 +930,18 @@ function StepCard({ title, subtitle, status, icon, appIcon, data, input, dataLab
 function DataTable({ label, data }: { label: string; data?: Record<string, unknown> }) {
   const entries = Object.entries(data ?? {});
   return <View style={{ marginTop: 10 }}>
-    <Text style={styles.dataLabel}>{label}</Text>
-    {entries.length ? <View style={styles.dataTable}>
-      {entries.slice(0, 40).map(([key, value], i) => <View key={key} style={[styles.dataRow, i > 0 && styles.dataRowBorder]}>
-        <Text style={styles.dataKey}>{key}</Text>
-        <Text numberOfLines={6} selectable style={styles.dataValue}>{displayValue(value)}</Text>
+    <Text style={historyStyles.dataLabel}>{label}</Text>
+    {entries.length ? <View style={historyStyles.dataTable}>
+      {entries.slice(0, 40).map(([key, value], i) => <View key={key} style={[historyStyles.dataRow, i > 0 && historyStyles.dataRowBorder]}>
+        <Text style={historyStyles.dataKey}>{key}</Text>
+        <Text numberOfLines={6} selectable style={historyStyles.dataValue}>{displayValue(value)}</Text>
       </View>)}
-    </View> : <Text style={styles.dataEmpty}>No data</Text>}
+    </View> : <Text style={historyStyles.dataEmpty}>No data</Text>}
   </View>;
 }
 
 const t = { color: INK, fontFamily: Fonts.sans } as const;
-const styles = StyleSheet.create({
+export const historyStyles = StyleSheet.create({
   screen: { backgroundColor: '#FFFFFF', flex: 1 },
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
@@ -935,7 +972,9 @@ const styles = StyleSheet.create({
   sectionTitle: { ...t, fontSize: 14.5, fontWeight: '600', letterSpacing: -0.25 },
   sectionCount: { ...t, backgroundColor: '#EDEDEF', borderRadius: 6, color: '#3A3A3C', fontSize: 11.5, fontWeight: '600', minWidth: 22, overflow: 'hidden', paddingHorizontal: 6, paddingVertical: 2, textAlign: 'center' },
   // Run cards mirror the folder page zap cards.
-  card: { alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 20, borderWidth: 1.5, flexDirection: 'row', gap: 12, marginBottom: 8, minHeight: 72, paddingLeft: 12, paddingRight: 12, paddingVertical: 12 },
+  card: { alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 20, borderWidth: 1.5, flexDirection: 'row', gap: 12, marginBottom: 8, minHeight: 72, paddingLeft: 12, paddingRight: 8, paddingVertical: 12 },
+  more: { alignItems: 'center', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
+  morePressed: { backgroundColor: 'rgba(17,17,17,0.06)' },
   cardPressed: { backgroundColor: '#EFEFF1' },
   cardOn: { backgroundColor: '#EEF3FE', borderColor: '#CBDBFB' },
   iconStack: { alignItems: 'center', flexDirection: 'row' },

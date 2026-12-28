@@ -12,11 +12,11 @@ import {
 } from '@/auth/auth-api';
 import { Image } from 'expo-image';
 import { IconifyIcon } from '@/components/iconify-icon';
+import Svg, { Circle } from 'react-native-svg';
 import type { StepIssue } from '@/components/automation/step-status';
 import { cached, invalidateCached, peekCached } from '@/auth/request-cache';
 import { useAuth } from '@/auth/auth-context';
 import * as SecureStore from 'expo-secure-store';
-import Svg, { Path } from 'react-native-svg';
 
 /** Remembers the account last chosen per provider, so new steps start with it selected. */
 const lastAccountKey = (provider: string) => `taskvyn.last-account.${provider.replace(/[^a-zA-Z0-9._-]/g, '')}`;
@@ -59,16 +59,19 @@ type Props = {
   onChangeApp: () => void;
 };
 
-const PAGES = ['Event', 'Configure', 'Test'] as const;
+type Screen = 'home' | 'event' | 'account' | 'configure' | 'data' | 'test';
+type StepItem = { key: Exclude<Screen, 'home' | 'test'>; label: string; value: string; done: boolean; locked?: string };
+
+const ACCENT = '#111111';
+const GREEN = '#22B573';
 
 export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources, anim, onChange, onClose, onChangeApp }: Props) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const [page, setPage] = useState(0);
+  const [screen, setScreen] = useState<Screen>('home');
   const [catalog, setCatalog] = useState<IntegrationApp | null | undefined>(undefined);
   const [catalogError, setCatalogError] = useState('');
   const slide = useRef(new Animated.Value(1)).current;
-  // Pull the top of the sheet down to dismiss, like the other drawers.
   const drag = useRef(new Animated.Value(0)).current;
   const dragPan = useMemo(() => PanResponder.create({
     onMoveShouldSetPanResponder: (_, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx),
@@ -82,10 +85,10 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
     },
     onPanResponderTerminate: () => Animated.spring(drag, { toValue: 0, damping: 22, stiffness: 260, useNativeDriver: Platform.OS !== 'web' }).start(),
   }), [drag, height, onClose]);
-  const [menu, setMenu] = useState<'event' | 'account' | null>(null);
+  const [menu, setMenu] = useState<'account' | null>(null);
   const [fieldMenu, setFieldMenu] = useState<string | null>(null);
   const [picker, setPickerState] = useState<PickerEntry | null>(null);
-  const pickerSlide = useRef(new Animated.Value(0)).current;
+  const pickerSlide = useRef(new Animated.Value(1)).current;
   const setPicker = useCallback((entry: PickerEntry | null, id: string) => {
     setPickerState((current) => (entry ? entry : current?.id === id ? null : current));
   }, []);
@@ -94,28 +97,6 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
     pickerSlide.setValue(0);
     Animated.timing(pickerSlide, { toValue: 1, duration: 240, easing: Easing.bezier(0.22, 1, 0.36, 1), useNativeDriver: Platform.OS !== 'web' }).start();
   }, [pickerOpen, pickerSlide]);
-  // Separates the fixed top from content once a page scrolls under it.
-  const [scrolled, setScrolled] = useState(false);
-  const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const next = event.nativeEvent.contentOffset.y > 4;
-    if (next !== scrolled) setScrolled(next);
-  };
-  const toggleMenu = (next: 'event' | 'account') => setMenu((current) => (current === next ? null : next));
-
-  // Phone back: close an open dropdown first, otherwise close the drawer.
-  const backRef = useRef(() => true);
-  backRef.current = () => {
-    if (picker) picker.onClose();
-    else if (menu) setMenu(null);
-    else if (fieldMenu) setFieldMenu(null);
-    else if (page > 0) goTo(page - 1);
-    else onClose();
-    return true;
-  };
-  useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => backRef.current());
-    return () => sub.remove();
-  }, []);
   const direction = useRef(1);
 
   useEffect(() => {
@@ -128,163 +109,238 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
 
   const operations: OperationDefinition[] = catalog ? (role === 'trigger' ? catalog.triggers : catalog.actions) : [];
   const operation = operations.find((item) => item.key === value.operation);
+  const visibleFields = operation?.inputFields.filter((field) => !field.hidden) ?? [];
   const missingRequired = operation?.inputFields.some((field) => field.required && isBlank(value.input[field.key])) ?? true;
   const needsAccount = catalog?.auth.type === 'oauth2';
-  const eventReady = Boolean(operation) && (!needsAccount || Boolean(value.connectionId));
-  const ready = eventReady && !missingRequired;
-  const canContinue = page === 0 ? eventReady : page === 1 ? ready : true;
+  const isSheetsAppend = catalog?.key === 'google_sheets' && operation?.key === 'append_row';
+  const accountDone = !needsAccount || Boolean(value.connectionId);
+  const ready = Boolean(operation) && accountDone && !missingRequired;
 
   const update = (patch: Partial<StepDraft>) => onChange({ ...value, ...patch }, (patch.operation ? operations.find((item) => item.key === patch.operation) : operation)?.name);
 
-  const goTo = (next: number) => {
-    direction.current = next > page ? 1 : -1;
-    setScrolled(false);
+  // Summaries shown on the overview rows.
+  const account = catalog && value.connectionId ? peekCached<ConnectedAccount[]>(`accounts:${catalog.key}`)?.find((a) => a.id === value.connectionId) : undefined;
+  const sheetValues = value.input.values && typeof value.input.values === 'object' && !Array.isArray(value.input.values) ? value.input.values as Record<string, unknown> : {};
+  const filledColumns = Object.values(sheetValues).filter((v) => !isBlank(v)).length;
+  const sheetName = typeof value.input.sheetName === 'string' ? value.input.sheetName : '';
+  const spreadsheetName = typeof value.input.spreadsheetName === 'string' ? value.input.spreadsheetName : '';
+  const requiredFields = visibleFields.filter((field) => field.required);
+  const filledRequired = requiredFields.filter((field) => !isBlank(value.input[field.key])).length;
+
+  const steps: StepItem[] = [
+    { key: 'event', label: role === 'trigger' ? 'Trigger' : 'Action', value: operation?.name ?? 'Choose', done: Boolean(operation) },
+  ];
+  if (needsAccount) steps.push({ key: 'account', label: 'Account', value: account?.accountEmail ?? (value.connectionId ? 'Connected' : 'Connect'), done: accountDone });
+  if (isSheetsAppend) {
+    steps.push({ key: 'configure', label: 'Spreadsheet', value: spreadsheetName ? (sheetName ? `${spreadsheetName} · ${sheetName}` : spreadsheetName) : 'Choose', done: Boolean(value.input.spreadsheetId && sheetName), locked: !operation ? 'Choose an action first' : !accountDone ? 'Connect an account first' : undefined });
+    steps.push({ key: 'data', label: 'Row data', value: filledColumns ? `${filledColumns} column${filledColumns === 1 ? '' : 's'} filled` : 'Add data', done: filledColumns > 0, locked: !sheetName ? 'Choose a worksheet first' : undefined });
+  } else {
+    steps.push({
+      key: 'configure', label: 'Configuration',
+      value: !operation ? 'Choose' : !visibleFields.length ? 'Nothing to set' : requiredFields.length ? `${filledRequired} of ${requiredFields.length} required` : 'Optional',
+      done: Boolean(operation) && !missingRequired,
+      locked: !operation ? `Choose ${role === 'trigger' ? 'a trigger' : 'an action'} first` : !accountDone ? 'Connect an account first' : undefined,
+    });
+  }
+  const doneCount = steps.filter((step) => step.done).length;
+  const allDone = doneCount === steps.length;
+  const current = steps.find((step) => step.key === screen);
+  const nextAfter = (key?: Screen) => {
+    const from = key ? steps.findIndex((step) => step.key === key) : -1;
+    return steps.slice(from + 1).find((step) => !step.done && !step.locked) ?? steps.find((step) => !step.done && !step.locked);
+  };
+
+  const go = (next: Screen) => {
+    const order: Screen[] = ['home', 'event', 'account', 'configure', 'data', 'test'];
+    direction.current = order.indexOf(next) >= order.indexOf(screen) ? 1 : -1;
     setMenu(null);
     setFieldMenu(null);
     slide.setValue(0);
-    setPage(next);
+    setScreen(next);
     Animated.spring(slide, { toValue: 1, damping: 24, stiffness: 260, mass: 0.8, useNativeDriver: Platform.OS !== 'web' }).start();
   };
-  const primary = () => (page < PAGES.length - 1 ? goTo(page + 1) : onClose());
+
+  // Phone back: close a picker, then return to the overview, then close the drawer.
+  const backRef = useRef(() => true);
+  backRef.current = () => {
+    if (picker) picker.onClose();
+    else if (menu) setMenu(null);
+    else if (fieldMenu) setFieldMenu(null);
+    else if (screen !== 'home') go('home');
+    else onClose();
+    return true;
+  };
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => backRef.current());
+    return () => sub.remove();
+  }, []);
 
   const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [height, 0] });
-  // Same scrim and fade as the app picker drawer.
   const scrimOpacity = anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.42] });
-  const sheetOpacity = anim.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0.96, 1, 1] });
   const pageStyle = {
+    flex: 1,
     opacity: slide,
-    transform: [{ translateX: slide.interpolate({ inputRange: [0, 1], outputRange: [28 * direction.current, 0] }) }],
+    transform: [{ translateX: slide.interpolate({ inputRange: [0, 1], outputRange: [24 * direction.current, 0] }) }],
   };
-
   const roleWord = role === 'trigger' ? 'Trigger' : 'Action';
+  const screenTitle = screen === 'test' ? 'Test' : current?.label ?? '';
+
+  const statusColor = issue ? (issue.level === 'error' ? '#D93D42' : '#B87700') : allDone ? GREEN : '#8A8A8F';
+
+  const content = !catalog ? null : screen === 'home' ? <ScrollView contentContainerStyle={styles.vContent} showsVerticalScrollIndicator={false}>
+    {issue ? <View accessibilityRole="alert" style={styles.vNotice}>
+      <IconifyIcon color={statusColor} name="lucide:circle-alert" size={15} />
+      <Text style={styles.vNoticeText}>{issue.detail}</Text>
+    </View> : null}
+    {[{ title: 'Setup', items: steps.filter((step) => step.key === 'event' || step.key === 'account') }, { title: isSheetsAppend ? 'Spreadsheet' : 'Details', items: steps.filter((step) => step.key === 'configure' || step.key === 'data') }].map((group) => <View key={group.title}>
+      <Text style={styles.vSection}>{group.title}</Text>
+      <View style={styles.vGroup}>
+        {group.items.map((step, i) => <Pressable key={step.key} accessibilityHint={step.locked} accessibilityLabel={`${step.label}: ${step.value}${step.done ? ', done' : ''}`} accessibilityRole="button"
+          disabled={Boolean(step.locked)} onPress={() => go(step.key)} style={({ pressed }) => [styles.vRow, i > 0 && styles.vRowDivider, step.locked && styles.vLocked, pressed && styles.vPressed]}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.vLabel}>{step.label}</Text>
+            <Text numberOfLines={1} style={[styles.vValue, !step.done && styles.vValueMuted]}>{step.locked && !step.done ? step.locked : step.value}</Text>
+          </View>
+          {step.done ? <IconifyIcon color={GREEN} name="lucide:check" size={16} /> : null}
+          <IconifyIcon color="#C4C4C8" name="lucide:chevron-right" size={16} />
+        </Pressable>)}
+      </View>
+    </View>)}
+  </ScrollView>
+  : screen === 'event' ? <ScrollView contentContainerStyle={styles.vContent} showsVerticalScrollIndicator={false}>
+    <Text style={styles.vIntro}>{role === 'trigger' ? 'Choose the event that starts this workflow.' : `Choose what ${app.label} should do.`}</Text>
+    <View style={styles.vList}>
+      {operations.map((item, i) => {
+        const on = item.key === value.operation;
+        return <Pressable key={item.key} accessibilityRole="radio" accessibilityState={{ checked: on }}
+          onPress={() => { if (!on) update({ operation: item.key, input: defaults(item.inputFields), sample: item.sample }); }}
+          style={({ pressed }) => [styles.vListRow, i > 0 && styles.vRowDivider, pressed && styles.vPressed]}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.vListTitle}>{item.name}</Text>
+            {item.description ? <Text numberOfLines={2} style={styles.vListHint}>{item.description}</Text> : null}
+          </View>
+          {on ? <IconifyIcon color={GREEN} name="lucide:check" size={16} /> : null}
+        </Pressable>;
+      })}
+    </View>
+  </ScrollView>
+  : screen === 'account' && catalog.auth.type === 'oauth2' ? <ScrollView contentContainerStyle={styles.vContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+    <Text style={styles.vIntro}>Choose the Google account this step uses.</Text>
+    <AccountPicker appKey={catalog.key} appName={catalog.name} open={menu === 'account'} provider={catalog.auth.provider}
+      value={value.connectionId} onToggle={() => setMenu((m) => (m ? null : 'account'))}
+      onChange={(connectionId) => {
+        if (catalog.key === 'google_sheets' && value.connectionId && connectionId && value.connectionId !== connectionId) {
+          update({ connectionId, input: { driveId: 'my_drive', useSpreadsheetTimezone: true, values: {} } });
+        } else {
+          update({ connectionId });
+        }
+        setMenu(null);
+      }} />
+  </ScrollView>
+  : (screen === 'configure' || screen === 'data') && operation ? <ScrollView contentContainerStyle={styles.vContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+    {isSheetsAppend ? <GoogleSheetsAppendRowConfig
+      connectionId={value.connectionId}
+      input={value.input}
+      onPatchInput={(patch) => update({ input: { ...value.input, ...patch } })}
+      onToggleMenu={(key) => setFieldMenu(key)}
+      openMenu={fieldMenu}
+      section={screen === 'data' ? 'data' : 'destination'}
+      sources={sources}
+    /> : !visibleFields.length ? <View style={styles.empty}>
+      <View style={styles.emptyIcon}><IconifyIcon color={GREEN} name="lucide:check" size={20} /></View>
+      <Text style={styles.emptyTitle}>Nothing to configure</Text>
+      <Text style={styles.emptyText}>This {roleWord.toLowerCase()} works as is.</Text>
+    </View> : <View style={styles.fGroup}><View style={styles.fGroup}>{visibleFields.map((field) => <FieldInput key={field.key} appKey={catalog.key} field={field} connectionId={value.connectionId} input={value.input}
+      sources={role === 'action' ? sources : []} value={value.input[field.key]} onChange={(next) => update({ input: { ...value.input, [field.key]: next } })}
+      open={fieldMenu === field.key} onToggle={() => setFieldMenu((cur) => (cur === field.key ? null : field.key))} />)}</View></View>}
+  </ScrollView>
+  : screen === 'test' ? <TestPanel app={catalog} onScroll={() => undefined} role={role} draft={value} ready={ready} onSample={(sample) => update({ sample })} />
+  : null;
+
+  // Footer: overview offers Test + the next unfinished step; a finished detail screen offers the next step directly.
+  const next = screen === 'home' ? nextAfter() : nextAfter(screen);
+  const currentDone = current?.done ?? true;
+  let secondary: { label: string; onPress: () => void } | null = null;
+  let primary: { label: string; onPress: () => void; disabled?: boolean };
+  if (screen === 'home') {
+    secondary = { label: 'Test', onPress: () => go('test') };
+    primary = next ? { label: `Next: ${next.label}`, onPress: () => go(next.key) } : { label: 'Done', onPress: onClose };
+  } else if (screen === 'test') {
+    secondary = { label: 'Overview', onPress: () => go('home') };
+    primary = { label: 'Done', onPress: onClose };
+  } else {
+    secondary = { label: 'Overview', onPress: () => go('home') };
+    primary = !currentDone
+      ? { label: current?.key === 'event' ? `Choose ${role === 'trigger' ? 'a trigger' : 'an action'}` : current?.key === 'account' ? 'Choose an account' : current?.key === 'data' ? 'Fill in a column' : 'Fill in the required fields', onPress: () => undefined, disabled: true }
+      : next ? { label: `Next: ${next.label}`, onPress: () => go(next.key) }
+      : { label: 'Test step', onPress: () => go('test') };
+  }
 
   return <PickerContext.Provider value={setPicker}><View style={styles.layer}>
     <Animated.View style={[styles.scrim, { opacity: scrimOpacity }]}><Pressable accessibilityLabel="Close configuration" onPress={onClose} style={{ flex: 1 }} /></Animated.View>
-    {/* Outer frame moves the sheet; the inner card clips content, so the badge can overhang the top edge. */}
-    <Animated.View style={[styles.drawerFrame, { bottom: Math.max(insets.bottom, 8), opacity: sheetOpacity, transform: [{ translateY }, { translateY: drag }] }]}>
+    <Animated.View style={[styles.drawerFrame, { bottom: Math.max(insets.bottom, 8), transform: [{ translateY }, { translateY: drag }] }]}>
     <View style={styles.drawer}>
-      {picker ? <Animated.View style={{ flex: 1, opacity: pickerSlide, transform: [{ translateX: pickerSlide.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) }] }}>
-        <View {...dragPan.panHandlers} style={styles.grabberArea} />
+      <View {...dragPan.panHandlers} style={styles.vGrabZone}><View style={styles.vGrabber} /></View>
+      {picker ? <Animated.View style={{ flex: 1, opacity: pickerSlide }}>
         <PickerPage entry={picker} key={picker.id} />
       </Animated.View> : null}
-      {/* Kept mounted (only hidden) while picking so field state survives. */}
-      <Animated.View style={[{ flex: 1 }, picker ? { display: 'none' } : { opacity: pickerSlide, transform: [{ translateX: pickerSlide.interpolate({ inputRange: [0, 1], outputRange: [-24, 0] }) }] }]}>
-      <View {...dragPan.panHandlers} style={[styles.head, scrolled && styles.headScrolled]}>
-      <View style={styles.topBar}>
-        {page > 0 ? <Pressable accessibilityLabel="Back" hitSlop={8} onPress={() => goTo(page - 1)} style={({ pressed }) => [styles.roundBtn, pressed && styles.pressed]}>
-          <IconifyIcon color="#141518" name="lucide:chevron-left" size={20} />
-        </Pressable> : <View style={styles.roundSpacer} />}
-        <View accessibilityLabel={`Workflow step ${stepNumber}, page ${page + 1} of 3`} style={styles.progress}>
-          {PAGES.map((label, index) => <View key={label} style={[styles.progressBar, index <= page && styles.progressBarOn, index === page && styles.progressBarCurrent]} />)}
+      <View style={[{ flex: 1 }, picker && { display: 'none' }]}>
+        <View {...dragPan.panHandlers} style={styles.vHeader}>
+          {screen === 'home' ? <Pressable accessibilityHint="Choose a different app" accessibilityLabel={`${app.label}, change app`} accessibilityRole="button" onPress={onChangeApp}
+            style={({ pressed }) => [styles.vAppIcon, { backgroundColor: app.bg }, pressed && styles.vPressed]}>
+            <IconifyIcon name={app.icon} size={20} />
+          </Pressable> : <Pressable accessibilityLabel="Back" accessibilityRole="button" hitSlop={6} onPress={() => go('home')} style={({ pressed }) => [styles.vCircle, pressed && styles.vPressed]}>
+            <IconifyIcon color="#111111" name="lucide:chevron-left" size={18} />
+          </Pressable>}
+          <Text accessibilityRole="header" numberOfLines={1} style={[styles.vTitle, { flex: 1 }]}>{screen === 'home' ? app.label : screenTitle}</Text>
+          <ProgressRing done={doneCount} total={steps.length} />
         </View>
-        <View style={styles.roundSpacer} />
-      </View>
-      {catalog === null ? <Text style={[styles.title, { textAlign: 'center', marginTop: 8 }]}>{app.label} isn’t supported yet</Text> : null}
-      </View>
 
-      {catalog === undefined && !catalogError ? <View style={styles.center}><ActivityIndicator color="#141518" /></View> : null}
-      {catalogError ? <View style={styles.center}><Text style={[styles.error, { textAlign: 'center' }]}>{catalogError}</Text></View> : null}
-      {catalog === null ? <View style={styles.center}>
-        <Text style={[styles.hint, { textAlign: 'center' }]}>Gmail, Google Sheets, Google Calendar, Google Drive and Google Forms are available today.</Text>
-        <Pressable accessibilityRole="button" onPress={onChangeApp} style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
-          <Text style={styles.secondaryText}>Choose another app</Text>
-        </Pressable>
-      </View> : null}
-
-      {catalog ? <Animated.View style={[{ flex: 1 }, pageStyle]}>
-        {page === 0 ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" onScroll={onScroll} scrollEventThrottle={32} showsVerticalScrollIndicator={false}>
-          <SectionLabel text={role === 'trigger' ? 'Trigger event' : 'Action event'} />
-          <Dropdown
-            onToggle={() => toggleMenu('event')}
-            open={menu === 'event'}
-            placeholder={role === 'trigger' ? 'Choose a trigger event' : 'Choose an action'}
-            sheetTitle={role === 'trigger' ? 'Trigger event' : 'Action'}
-            title={operation?.name}>
-            {operations.map((item) => <MenuRow key={item.key} hint={item.description} label={item.name} selected={item.key === value.operation}
-              onPress={() => {
-                if (item.key !== value.operation) update({ operation: item.key, input: defaults(item.inputFields), sample: item.sample });
-                // Guide straight to the next choice.
-                setMenu(null);
-              }} />)}
-          </Dropdown>
-          {needsAccount && catalog.auth.type === 'oauth2' ? <>
-            <SectionLabel text={`${catalog.name} account`} />
-            <AccountPicker appKey={catalog.key} appName={catalog.name} open={menu === 'account'} provider={catalog.auth.provider}
-              value={value.connectionId} onToggle={() => toggleMenu('account')}
-              onChange={(connectionId) => {
-                if (catalog.key === 'google_sheets' && value.connectionId && connectionId && value.connectionId !== connectionId) {
-                  update({
-                    connectionId,
-                    input: {
-                      driveId: 'my_drive',
-                      useSpreadsheetTimezone: value.input.useSpreadsheetTimezone === true,
-                      values: {},
-                    },
-                  });
-                } else {
-                  update({ connectionId });
-                }
-                setMenu(null);
-              }} />
-          </> : null}
-        </ScrollView> : null}
-
-        {page === 1 && operation ? <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" onScroll={onScroll} scrollEventThrottle={32} showsVerticalScrollIndicator={false}>
-          {catalog.key === 'google_sheets' && operation.key === 'append_row' ? (
-            <GoogleSheetsAppendRowConfig
-              connectionId={value.connectionId}
-              input={value.input}
-              onPatchInput={(patch) => update({ input: { ...value.input, ...patch } })}
-              onToggleMenu={(key) => setFieldMenu(key)}
-              openMenu={fieldMenu}
-              sources={sources}
-            />
-          ) : operation.inputFields.filter((field) => !field.hidden).length === 0 ? <View style={styles.empty}>
-            <View style={styles.emptyIcon}><IconifyIcon color="#21825B" name="lucide:check" size={20} /></View>
-            <Text style={styles.emptyTitle}>Nothing to configure</Text>
-            <Text style={styles.emptyText}>This {roleWord.toLowerCase()} works as is. Continue to test it.</Text>
-          </View> : operation.inputFields.filter((field) => !field.hidden).map((field) => <FieldInput key={field.key} appKey={catalog.key} field={field} connectionId={value.connectionId} input={value.input}
-            sources={role === 'action' ? sources : []} value={value.input[field.key]} onChange={(next) => update({ input: { ...value.input, [field.key]: next } })}
-            open={fieldMenu === field.key} onToggle={() => setFieldMenu((current) => (current === field.key ? null : field.key))} />)}
-        </ScrollView> : null}
-
-        {page === 2 ? <TestPanel app={catalog} onScroll={onScroll} role={role} draft={value} ready={ready} onSample={(sample) => update({ sample })} /> : null}
-      </Animated.View> : null}
-
-      {catalog ? <View style={styles.footer}>
-        {issue && page < 2 ? <View accessibilityLabel={`${issue.title}. ${issue.detail}`} accessibilityRole="alert" style={styles.issue}>
-          <View style={{ marginTop: 1.5 }}><IconifyIcon color={issue.level === 'error' ? '#E5484D' : '#E29A06'} name="lucide:circle-alert" size={14} /></View>
-          <Text style={[styles.issueText, issue.level === 'warning' && styles.issueTextWarn]}>{issue.detail}</Text>
+        {catalog === undefined && !catalogError ? <View style={styles.center}><ActivityIndicator color="#141518" /></View> : null}
+        {catalogError ? <View style={styles.center}><Text style={[styles.error, { textAlign: 'center' }]}>{catalogError}</Text></View> : null}
+        {catalog === null ? <View style={styles.center}>
+          <Text style={styles.emptyTitle}>{app.label} isn’t supported yet</Text>
+          <Text style={[styles.hint, { textAlign: 'center' }]}>Gmail, Google Sheets, Google Calendar, Google Drive and Google Forms are available today.</Text>
         </View> : null}
-        <Pressable accessibilityRole="button" disabled={!canContinue} onPress={primary}
-          style={({ pressed }) => [styles.primaryBtn, !canContinue && styles.primaryDisabled, pressed && canContinue && styles.pressed]}>
-          <Text style={[styles.primaryText, !canContinue && styles.primaryTextDisabled]}>
-            {page === 2 ? 'Done' : canContinue ? 'Continue' : page === 0 ? (operation ? 'Choose an account' : 'Choose an event') : 'Fill in the required fields'}
-          </Text>
-          {canContinue ? <IconifyIcon color="#FFFFFF" name={page === 2 ? 'lucide:check' : 'lucide:arrow-right'} size={17} /> : null}
-        </Pressable>
-      </View> : null}
-      </Animated.View>
-    </View>
-    <View {...dragPan.panHandlers} accessibilityLabel={app.label} style={styles.appBadge}>
-      {/* Smooth hill with concave shoulders so it flows out of the card's top edge. */}
-      <Svg height={BADGE_H + 1} style={StyleSheet.absoluteFill} viewBox={`0 0 ${BADGE_W} ${BADGE_H + 1}`} width={BADGE_W}>
-        <Path d={`M0 ${BADGE_H + 1} L0 ${BADGE_H} C40 ${BADGE_H} 44 0 ${BADGE_W / 2} 0 C${BADGE_W - 44} 0 ${BADGE_W - 40} ${BADGE_H} ${BADGE_W} ${BADGE_H} L${BADGE_W} ${BADGE_H + 1} Z`} fill="#FFFFFF" />
-      </Svg>
-      <IconifyIcon name={app.icon} size={30} />
+
+        {catalog ? <Animated.View style={pageStyle}>
+          {content}
+        </Animated.View> : null}
+
+        <View style={styles.vFooter}>
+          {catalog === null ? <Pressable accessibilityRole="button" onPress={onChangeApp} style={({ pressed }) => [styles.vBtn, styles.vBtnPrimary, pressed && styles.vPressed]}>
+            <Text style={styles.vBtnPrimaryText}>Choose another app</Text>
+          </Pressable> : catalog ? <>
+            {secondary ? <Pressable accessibilityRole="button" onPress={secondary.onPress} style={({ pressed }) => [styles.vBtn, styles.vBtnSecondary, pressed && styles.vPressed]}>
+              <Text style={styles.vBtnSecondaryText}>{secondary.label}</Text>
+            </Pressable> : null}
+            <Pressable accessibilityRole="button" accessibilityState={{ disabled: primary.disabled }} disabled={primary.disabled} onPress={primary.onPress}
+              style={({ pressed }) => [styles.vBtn, styles.vBtnPrimary, primary.disabled && styles.vBtnDisabled, pressed && !primary.disabled && styles.vPressed]}>
+              <Text numberOfLines={1} style={[styles.vBtnPrimaryText, primary.disabled && styles.vBtnDisabledText]}>{primary.label}</Text>
+            </Pressable>
+          </> : null}
+        </View>
+      </View>
     </View>
     </Animated.View>
   </View></PickerContext.Provider>;
 }
 
-function SectionLabel({ text }: { text: string }) {
-  return <Text style={styles.label}>{text}</Text>;
-}
-
-const BADGE_W = 156;
-const BADGE_H = 30;
-
 const SEARCH_THRESHOLD = 8;
+
+/** Circular step progress, e.g. "3/4", shown in the drawer header. */
+function ProgressRing({ done, total }: { done: number; total: number }) {
+  const size = 42, stroke = 3.5, r = (size - stroke) / 2, c = 2 * Math.PI * r;
+  const ratio = total ? done / total : 0;
+  return <View accessibilityLabel={`${done} of ${total} steps done`} style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+    <Svg height={size} style={StyleSheet.absoluteFill} width={size}>
+      <Circle cx={size / 2} cy={size / 2} fill="none" r={r} stroke="#ECECEE" strokeWidth={stroke} />
+      {ratio > 0 ? <Circle cx={size / 2} cy={size / 2} fill="none" origin={`${size / 2}, ${size / 2}`} r={r} rotation={-90}
+        stroke={GREEN} strokeDasharray={`${c * ratio} ${c}`} strokeLinecap="round" strokeWidth={stroke} /> : null}
+    </Svg>
+    <Text style={styles.vRingText}>{done}/{total}</Text>
+  </View>;
+}
 
 type PickerEntry = {
   id: string;
@@ -308,7 +364,7 @@ let pickerIds = 0;
 
 /** Select field; its choices open as a full page inside the drawer. */
 function Dropdown({
-  title, subtitle, placeholder, leading, open, onToggle, disabled, children, sheetTitle,
+  title, subtitle, placeholder, leading, open, onToggle, disabled, children, sheetTitle, label, last,
   badge, searchable, searchQuery, onSearchChange, searchPlaceholder, loading, error, onRetry, emptyText, footer, stateKey,
 }: {
   title?: string; subtitle?: string; placeholder: string; leading?: ReactNode; open: boolean;
@@ -316,6 +372,8 @@ function Dropdown({
   badge?: string; searchable?: boolean; searchQuery?: string; onSearchChange?: (text: string) => void;
   searchPlaceholder?: string; loading?: boolean; error?: string; onRetry?: () => void;
   emptyText?: string; footer?: ReactNode; stateKey?: string;
+  /** Renders as a list row: label on the left, current value on the right. */
+  label?: string; last?: boolean;
 }) {
   const setPicker = useContext(PickerContext);
   const id = useRef(`picker-${(pickerIds += 1)}`).current;
@@ -357,6 +415,17 @@ function Dropdown({
   }, [open, signature, sheetTitle, placeholder, id, setPicker]);
   useEffect(() => () => setPicker(null, id), [id, setPicker]);
 
+  if (label) return <Pressable accessibilityLabel={`${label}: ${title ?? placeholder}`} accessibilityRole="button" accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={onToggle}
+    style={({ pressed }) => [styles.vRow, !last && styles.vRowBottom, disabled && styles.vLocked, pressed && styles.vPressed]}>
+    {leading}
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text style={styles.vLabel}>{label}</Text>
+      <Text numberOfLines={1} style={[styles.vValue, !title && styles.vValueMuted]}>{title ?? placeholder}</Text>
+      {title && subtitle ? <Text numberOfLines={1} style={styles.formSub}>{subtitle}</Text> : null}
+    </View>
+    {title ? <IconifyIcon color={GREEN} name="lucide:check" size={16} /> : null}
+    <IconifyIcon color="#C4C4C8" name="lucide:chevron-right" size={16} />
+  </Pressable>;
   return <Pressable accessibilityRole="button" accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={onToggle}
     style={({ pressed }) => [styles.select, disabled && styles.selectDisabled, pressed && styles.pressed]}>
     {leading}
@@ -438,10 +507,11 @@ function MenuRow({ label, hint, selected, onPress, leading, disabled, warning }:
   </Pressable>;
 }
 
-function Avatar({ text, uri }: { text: string; uri?: string }) {
+function Avatar({ text, uri, size }: { text: string; uri?: string; size?: number }) {
   const [failed, setFailed] = useState(false);
-  if (uri && !failed) return <Image accessibilityIgnoresInvertColors contentFit="cover" onError={() => setFailed(true)} source={{ uri }} style={styles.avatar} transition={120} />;
-  return <View style={styles.avatar}><Text style={styles.avatarText}>{text.slice(0, 1).toUpperCase()}</Text></View>;
+  const sized = size ? { width: size, height: size, borderRadius: size / 2 } : null;
+  if (uri && !failed) return <Image accessibilityIgnoresInvertColors contentFit="cover" onError={() => setFailed(true)} source={{ uri }} style={[styles.avatar, sized]} transition={120} />;
+  return <View style={[styles.avatar, sized]}><Text style={[styles.avatarText, size ? { fontSize: size * 0.42 } : null]}>{text.slice(0, 1).toUpperCase()}</Text></View>;
 }
 
 function Check({ selected }: { selected: boolean }) {
@@ -545,33 +615,32 @@ function AccountPicker({ appKey, appName, provider, value, onChange, open, onTog
     selected && (!selected.authorizedApps.includes(appKey) || selected.status === 'REVOKED' || selected.status === 'ERROR'),
   );
   return <View>
-    <Dropdown
-      disabled={loading}
-      leading={selected ? <Avatar text={selected.displayName || selected.accountEmail} uri={selected.avatarUrl} /> : <View style={styles.addIcon}>
-        {loading ? <ActivityIndicator color="#141518" size="small" /> : <IconifyIcon color="#6B6D68" name="lucide:user-round" size={16} />}
-      </View>}
-      onToggle={onToggle}
-      open={open}
-      placeholder={loading ? 'Loading accounts…' : accounts.length ? 'Choose an account' : `Connect a ${appName} account`}
-      sheetTitle={`${appName} account`}
-      subtitle={selected?.displayName ? selected.accountEmail : undefined}
-      title={selected ? selected.displayName || selected.accountEmail : undefined}>
-      {accounts.map((account) => {
+    {loading && !accounts.length ? <View style={styles.vLoading}><ActivityIndicator color="#111111" size="small" /><Text style={styles.vLoadingText}>Loading accounts…</Text></View>
+    : accounts.length ? <View style={styles.vList}>
+      {accounts.map((account, i) => {
         const authorized = account.authorizedApps.includes(appKey);
         const revoked = account.status === 'REVOKED' || account.status === 'ERROR';
         const needsReconnect = !authorized || revoked;
-        return <MenuRow key={account.id} disabled={busy} hint={account.displayName ? account.accountEmail : undefined}
-          label={account.displayName || account.accountEmail} leading={<Avatar text={account.displayName || account.accountEmail} uri={account.avatarUrl} />}
-          onPress={() => {
-            if (needsReconnect) void connect(account.id);
-            else choose(account.id);
-          }}
-          selected={value === account.id}
-          warning={!authorized ? `Needs ${appName} permissions — tap to grant access` : revoked ? 'Access revoked — tap to reconnect' : undefined} />;
+        const on = value === account.id;
+        return <Pressable key={account.id} accessibilityRole="radio" accessibilityState={{ checked: on, disabled: busy }} disabled={busy}
+          onPress={() => { if (needsReconnect) void connect(account.id); else choose(account.id); }}
+          style={({ pressed }) => [styles.vListRow, i > 0 && styles.vRowDivider, pressed && styles.vPressed]}>
+          <Avatar size={36} text={account.displayName || account.accountEmail} uri={account.avatarUrl} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={1} style={styles.vListTitle}>{account.displayName || account.accountEmail}</Text>
+            <Text numberOfLines={1} style={[styles.vListHint, needsReconnect && { color: '#B87700' }]}>
+              {!authorized ? `Tap to grant ${appName} access` : revoked ? 'Access revoked · tap to reconnect' : account.displayName ? account.accountEmail : 'Connected'}
+            </Text>
+          </View>
+          {on ? <IconifyIcon color={GREEN} name="lucide:check" size={16} /> : null}
+        </Pressable>;
       })}
-      <GoogleConnectButton busy={busy} label={busy ? 'Waiting for Google…' : accounts.length ? 'Connect another account' : `Connect ${appName}`}
-        onPress={() => void connect()} />
-    </Dropdown>
+    </View> : <View style={styles.vEmptyAccount}>
+      <Text style={styles.vListTitle}>No account connected</Text>
+      <Text style={[styles.vListHint, { textAlign: 'center' }]}>Sign in with Google to let this step use your {appName}.</Text>
+    </View>}
+    <GoogleConnectButton busy={busy} label={busy ? 'Waiting for Google…' : accounts.length ? 'Add another Google account' : 'Continue with Google'}
+      onPress={() => void connect()} />
     {selectedNeedsReauth && selected ? <View style={styles.reauthBanner}>
       <Text style={styles.reauthText}>
         {selected.status === 'REVOKED' || selected.status === 'ERROR'
@@ -598,18 +667,23 @@ function buildMappingChips(sources: MappingSource[]): MappingChip[] {
 
 function VariableChips({ chips, onInsert }: { chips: MappingChip[]; onInsert: (token: string) => void }) {
   if (!chips.length) return <Text style={styles.mapEmpty}>Configure or test an earlier step to insert variables here.</Text>;
-  return <View>
-    <Text style={styles.mapHint}>Insert data from earlier steps</Text>
-    <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-      {chips.map((chip) => <Pressable key={chip.token} onPress={() => onInsert(chip.token)} style={styles.chip}>
-        <Text numberOfLines={1} style={styles.chipLabel}>{chip.label}</Text>
-        {chip.sample ? <Text numberOfLines={1} style={styles.chipSample}>{chip.sample}</Text> : null}
+  return <View style={styles.varList}>
+    <Text style={styles.varListTitle}>Insert data from earlier steps</Text>
+    <ScrollView keyboardShouldPersistTaps="always" nestedScrollEnabled showsVerticalScrollIndicator style={styles.varScroll}>
+      {chips.map((chip, i) => <Pressable key={chip.token} accessibilityRole="button" onPress={() => onInsert(chip.token)}
+        style={({ pressed }) => [styles.varRow, i > 0 && styles.varRowDivider, pressed && styles.varRowPressed]}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={1} style={styles.varLabel}>{chip.label}</Text>
+          {chip.sample ? <Text numberOfLines={1} style={styles.varSample}>{chip.sample}</Text> : null}
+        </View>
+        <IconifyIcon color="#6B7280" name="lucide:plus" size={15} />
       </Pressable>)}
     </ScrollView>
   </View>;
 }
 
-function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInput, openMenu, onToggleMenu }: {
+function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInput, openMenu, onToggleMenu, section }: {
+  section: 'destination' | 'data';
   connectionId?: string;
   input: Record<string, unknown>;
   sources: MappingSource[];
@@ -621,7 +695,6 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
   const spreadsheetId = typeof input.spreadsheetId === 'string' && input.spreadsheetId ? input.spreadsheetId : undefined;
   const spreadsheetName = typeof input.spreadsheetName === 'string' && input.spreadsheetName ? input.spreadsheetName : undefined;
   const sheetName = typeof input.sheetName === 'string' && input.sheetName ? input.sheetName : undefined;
-  const useSpreadsheetTimezone = input.useSpreadsheetTimezone === true;
   const valuesObj: Record<string, unknown> = input.values && typeof input.values === 'object' && !Array.isArray(input.values)
     ? (input.values as Record<string, unknown>)
     : {};
@@ -832,30 +905,34 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
     return () => { alive = false; clearTimeout(timer); };
   }, [connectionId, spreadsheetId, sheetName, headersCacheKey]);
 
-  const [infoTip, setInfoTip] = useState<'drive' | 'worksheet' | 'timezone' | null>(null);
   const [activeCol, setActiveCol] = useState<string | null>(null);
   const [pickerCol, setPickerCol] = useState<string | null>(null);
   const chips = useMemo(() => buildMappingChips(sources), [sources]);
 
+  // Dates are always formatted in the spreadsheet's own timezone; the option is not shown.
+  const timezoneFixed = useRef(false);
+  useEffect(() => {
+    if (timezoneFixed.current || input.useSpreadsheetTimezone === true) return;
+    timezoneFixed.current = true;
+    onPatchInput({ useSpreadsheetTimezone: true });
+  }, [input.useSpreadsheetTimezone, onPatchInput]);
+
   const selectedDriveLabel = drives.find((d) => d.id === driveId)?.name ?? (driveId === 'my_drive' ? 'My Google Drive' : driveId);
   const selectedSpreadsheetName = spreadsheetName ?? spreadsheets.find((s) => s.id === spreadsheetId)?.name ?? spreadsheetId;
-  const toggleInfo = (key: 'drive' | 'worksheet' | 'timezone') => setInfoTip((cur) => (cur === key ? null : key));
+  const filledCount = columns.filter((col) => {
+    const raw = valuesObj[col.key] ?? (col.emptyHeader ? undefined : valuesObj[col.name]);
+    return raw !== undefined && raw !== null && String(raw).trim() !== '';
+  }).length;
 
   const updateColumnValue = (colKey: string, val: string) => {
     const next = { ...valuesObj, [colKey]: val };
     onPatchInput({ values: next });
   };
 
-  return <View>
-    {/* A. Drive */}
-    <View style={[styles.field, openMenu === 'driveId' && styles.fieldOpen]}>
-      <View style={styles.fieldHeaderRow}>
-        <Text style={styles.fieldLabel}>Drive</Text>
-        <Pressable accessibilityLabel="Drive info" hitSlop={8} onPress={() => toggleInfo('drive')}>
-          <IconifyIcon color="#8A8B87" name="lucide:info" size={14} />
-        </Pressable>
-      </View>
-      {infoTip === 'drive' ? <Text style={styles.hint}>Defaults to My Google Drive. Shared Drives appear when supported by your connected account.</Text> : null}
+  return <View style={styles.shRoot}>
+    {section === 'destination' ? <>
+    <Text style={styles.vIntro}>Choose where the new row is added.</Text>
+    <View style={styles.vGroup}>
       <Dropdown
         disabled={!connectionId}
         leading={loadingDrives ? <ActivityIndicator color="#8A8B87" size="small" /> : undefined}
@@ -866,6 +943,7 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
         open={openMenu === 'driveId'}
         placeholder={!connectionId ? 'Choose an account first' : 'My Google Drive'}
         sheetTitle="Select Drive"
+        label="Drive"
         stateKey={`drives:${drives.length}:${loadingDrives}`}
         title={selectedDriveLabel}>
         {drives.map((drive) => (
@@ -902,13 +980,6 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
         <Text style={[styles.error, { flex: 1 }]}>{drivesError}</Text>
         <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void loadDrives(true)}><Text style={styles.retry}>Retry</Text></Pressable>
       </View> : null}
-    </View>
-
-    {/* B. Spreadsheet */}
-    <View style={[styles.field, openMenu === 'spreadsheetId' && styles.fieldOpen]}>
-      <View style={styles.fieldHeaderRow}>
-        <Text style={styles.fieldLabel}>Spreadsheet<Text style={styles.required}> *</Text></Text>
-      </View>
       <Dropdown
         badge="Static"
         disabled={!connectionId}
@@ -960,8 +1031,8 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
         searchQuery={sheetSearch}
         searchable
         sheetTitle="Select value for Spreadsheet"
+        label="Spreadsheet"
         stateKey={`sheets:${spreadsheets.length}:${nextPageToken ?? ''}:${loadingMoreSheets}:${spreadsheetId ?? ''}`}
-        subtitle={spreadsheetId ? `ID: ${spreadsheetId}` : undefined}
         title={selectedSpreadsheetName}>
         {spreadsheets.map((sheet) => {
           const isSelected = sheet.id === spreadsheetId;
@@ -997,17 +1068,6 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
         <Text style={[styles.error, { flex: 1 }]}>{sheetsError}</Text>
         <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void loadSpreadsheets(true)}><Text style={styles.retry}>Retry</Text></Pressable>
       </View> : null}
-    </View>
-
-    {/* C. Worksheet */}
-    <View style={[styles.field, openMenu === 'sheetName' && styles.fieldOpen]}>
-      <View style={styles.fieldHeaderRow}>
-        <Text style={styles.fieldLabel}>Worksheet<Text style={styles.required}> *</Text></Text>
-        <Pressable accessibilityLabel="Worksheet info" hitSlop={8} onPress={() => toggleInfo('worksheet')}>
-          <IconifyIcon color="#8A8B87" name="lucide:info" size={14} />
-        </Pressable>
-      </View>
-      {infoTip === 'worksheet' ? <Text style={styles.hint}>Select the worksheet tab where new rows will be appended.</Text> : null}
       <Dropdown
         disabled={!connectionId || !spreadsheetId}
         emptyText={spreadsheetId ? 'No worksheets found in this spreadsheet.' : 'Select a spreadsheet first.'}
@@ -1022,6 +1082,7 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
         open={openMenu === 'sheetName'}
         placeholder={!spreadsheetId ? 'Select a spreadsheet first' : loadingWorksheets ? 'Loading worksheets…' : 'Select a worksheet'}
         sheetTitle="Select Worksheet"
+        label="Worksheet" last
         stateKey={`ws:${worksheets.length}:${loadingWorksheets}:${sheetName ?? ''}`}
         title={sheetName}>
         {worksheets.map((ws) => (
@@ -1053,96 +1114,78 @@ function GoogleSheetsAppendRowConfig({ connectionId, input, sources, onPatchInpu
       </View> : null}
     </View>
 
-    {/* D. Timezone setting */}
-    <View style={styles.field}>
-      <View style={styles.fieldHeaderRow}>
-        <Text style={[styles.fieldLabel, { flex: 1 }]}>Use Timezone set up on the spreadsheet to format date values?</Text>
-        <Pressable accessibilityLabel="Timezone info" hitSlop={8} onPress={() => toggleInfo('timezone')}>
-          <IconifyIcon color="#8A8B87" name="lucide:info" size={14} />
-        </Pressable>
+    </> : <>
+    <View style={styles.shSectionHead}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.shSectionSub}>
+          {spreadsheetId && sheetName && columns.length ? `${filledCount} of ${columns.length} columns filled` : 'Values for each column of the new row'}
+        </Text>
       </View>
-      {infoTip === 'timezone' ? <Text style={styles.hint}>When True, ISO date/time values are formatted into the spreadsheet’s timezone before insertion. Defaults to False.</Text> : null}
-      <View style={styles.radioBox}>
-        <Pressable accessibilityRole="radio" accessibilityState={{ checked: useSpreadsheetTimezone === true }}
-          onPress={() => onPatchInput({ useSpreadsheetTimezone: true })}
-          style={[styles.radioOption, useSpreadsheetTimezone === true && styles.radioOptionOn]}>
-          <View style={[styles.radioOuter, useSpreadsheetTimezone === true && styles.radioOuterOn]}>
-            {useSpreadsheetTimezone === true ? <View style={styles.radioInner} /> : null}
-          </View>
-          <Text style={[styles.radioLabel, useSpreadsheetTimezone === true && styles.radioLabelOn]}>True</Text>
-        </Pressable>
-        <Pressable accessibilityRole="radio" accessibilityState={{ checked: useSpreadsheetTimezone === false }}
-          onPress={() => onPatchInput({ useSpreadsheetTimezone: false })}
-          style={[styles.radioOption, useSpreadsheetTimezone === false && styles.radioOptionOn]}>
-          <View style={[styles.radioOuter, useSpreadsheetTimezone === false && styles.radioOuterOn]}>
-            {useSpreadsheetTimezone === false ? <View style={styles.radioInner} /> : null}
-          </View>
-          <Text style={[styles.radioLabel, useSpreadsheetTimezone === false && styles.radioLabelOn]}>False</Text>
-        </Pressable>
-      </View>
+      {spreadsheetId && sheetName ? <Pressable accessibilityLabel="Refresh columns" accessibilityRole="button" disabled={loadingHeaders} onPress={() => void loadHeaders(true)}
+        style={({ pressed }) => [styles.shRefresh, pressed && styles.pressed, loadingHeaders && styles.connectDisabled]}>
+        {loadingHeaders ? <ActivityIndicator color="#111111" size="small" /> : <IconifyIcon color="#111111" name="lucide:refresh-cw" size={14} />}
+        <Text style={styles.shRefreshText}>{loadingHeaders ? 'Refreshing' : 'Refresh'}</Text>
+      </Pressable> : null}
     </View>
 
-    {/* E. Dynamic Spreadsheet Column Mapping */}
-    {spreadsheetId && sheetName ? <View style={styles.columnsSection}>
-      <View style={styles.columnsHeader}>
-        <Text style={styles.columnsTitle}>Row Columns</Text>
-        <Pressable accessibilityRole="button" disabled={loadingHeaders} onPress={() => void loadHeaders(true)}
-          style={({ pressed }) => [styles.refreshFieldsBtn, pressed && styles.pressed, loadingHeaders && styles.connectDisabled]}>
-          {loadingHeaders ? <ActivityIndicator color="#141518" size="small" /> : <IconifyIcon color="#141518" name="lucide:refresh-cw" size={13} />}
-          <Text style={styles.refreshFieldsText}>{loadingHeaders ? 'Refreshing…' : 'Refresh fields'}</Text>
-        </Pressable>
-      </View>
-
+    {!spreadsheetId || !sheetName ? <View style={styles.shEmpty}>
+      <View style={styles.shEmptyIcon}><IconifyIcon color="#8A8A8A" name="lucide:table-2" size={20} /></View>
+      <Text style={styles.shEmptyTitle}>Pick a worksheet first</Text>
+      <Text style={styles.shEmptyText}>Its column headers will appear here so you can fill in each value.</Text>
+    </View> : <>
       {headersError ? <View style={styles.errorRow}>
         <Text style={[styles.error, { flex: 1 }]}>{headersError}</Text>
         <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void loadHeaders(true)}><Text style={styles.retry}>Retry</Text></Pressable>
       </View> : null}
-
-      {loadingHeaders && !columns.length ? <View style={styles.columnsLoading}>
-        <ActivityIndicator color="#141518" size="small" />
-        <Text style={styles.hint}>Loading column headers…</Text>
+      {loadingHeaders && !columns.length ? <View style={styles.shEmpty}>
+        <ActivityIndicator color="#111111" size="small" />
+        <Text style={styles.shEmptyText}>Loading columns…</Text>
       </View> : null}
-
-      {!loadingHeaders && !headersError && !columns.length ? <View style={styles.emptyHeadersBox}>
-        <Text style={styles.emptyHeadersTitle}>No column headers found</Text>
-        <Text style={styles.hint}>Row 1 of “{sheetName}” is empty. Add column headers in Google Sheets, then tap Refresh fields.</Text>
+      {!loadingHeaders && !headersError && !columns.length ? <View style={styles.shEmpty}>
+        <View style={styles.shEmptyIcon}><IconifyIcon color="#B87700" name="lucide:table-2" size={20} /></View>
+        <Text style={styles.shEmptyTitle}>No column headers found</Text>
+        <Text style={styles.shEmptyText}>Add headers to row 1 of “{sheetName}”, then tap Refresh.</Text>
       </View> : null}
-
-      {columns.map((col) => {
-        const rawVal = valuesObj[col.key] ?? (col.emptyHeader ? undefined : valuesObj[col.name]);
-        const colText = rawVal === undefined || rawVal === null ? '' : typeof rawVal === 'string' ? rawVal : String(rawVal);
-        const showChips = activeCol === col.key || pickerCol === col.key;
-        const isFocused = activeCol === col.key;
-        return <View key={`${col.index}:${col.key}`} style={styles.field}>
-          <Text style={styles.fieldLabel}>
-            {col.name}
-            {col.emptyHeader ? <Text style={styles.colSubHint}> (empty header)</Text> : null}
-          </Text>
-          <View style={[styles.colInputWrap, isFocused && styles.colInputWrapFocused]}>
-            <TextInput
-              accessibilityLabel={col.name}
-              autoCapitalize="none"
-              autoCorrect={false}
-              onBlur={() => setTimeout(() => setActiveCol((cur) => (cur === col.key ? null : cur)), 150)}
-              onChangeText={(next) => updateColumnValue(col.key, next)}
-              onFocus={() => setActiveCol(col.key)}
-              placeholder="Enter text or insert data..."
-              placeholderTextColor="#A4A6A0"
-              style={styles.colInput}
-              value={colText}
-            />
-            <Pressable
-              accessibilityLabel={`Insert variable into ${col.name}`}
-              hitSlop={6}
-              onPress={() => setPickerCol((cur) => (cur === col.key ? null : col.key))}
-              style={({ pressed }) => [styles.insertBtn, pickerCol === col.key && styles.insertBtnActive, pressed && styles.pressed]}>
-              <IconifyIcon color={pickerCol === col.key ? '#FFFFFF' : '#555753'} name="lucide:plus" size={16} />
-            </Pressable>
-          </View>
-          {showChips ? <VariableChips chips={chips} onInsert={(token) => updateColumnValue(col.key, `${colText}${token}`)} /> : null}
-        </View>;
-      })}
-    </View> : null}
+      {columns.length ? <View style={styles.fGroup}>
+        {columns.map((col, i) => {
+          const rawVal = valuesObj[col.key] ?? (col.emptyHeader ? undefined : valuesObj[col.name]);
+          const colText = rawVal === undefined || rawVal === null ? '' : typeof rawVal === 'string' ? rawVal : String(rawVal);
+          const isFocused = activeCol === col.key;
+          const showChips = pickerCol === col.key;
+          const filled = colText.trim() !== '';
+          const mapped = colText.includes('{{');
+          return <View key={`${col.index}:${col.key}`} style={styles.fRow}>
+            <Text numberOfLines={1} style={styles.fLabel}>{col.emptyHeader ? 'Untitled column' : col.name}</Text>
+            <View style={[styles.fBox, isFocused && styles.fBoxFocused]}>
+              <TextInput
+                accessibilityLabel={`Value for column ${col.columnLetter}, ${col.name}`}
+                autoCapitalize="none"
+                autoCorrect={false}
+                multiline
+                onBlur={() => setTimeout(() => setActiveCol((cur) => (cur === col.key ? null : cur)), 150)}
+                onChangeText={(next) => updateColumnValue(col.key, next)}
+                onFocus={() => setActiveCol(col.key)}
+                placeholder="Type a value or insert data"
+                placeholderTextColor="#9CA3AF"
+                style={styles.fInput}
+                value={colText}
+              />
+              <Pressable
+                accessibilityLabel={`Insert data into ${col.name}`}
+                accessibilityRole="button"
+                hitSlop={6}
+                onPress={() => setPickerCol((cur) => (cur === col.key ? null : col.key))}
+                style={({ pressed }) => [styles.fPlus, pickerCol === col.key && styles.fPlusOn, pressed && styles.pressed]}>
+                <IconifyIcon color={pickerCol === col.key ? '#FFFFFF' : '#2F6BEA'} name="lucide:plus" size={16} />
+              </Pressable>
+            </View>
+            <Text style={styles.fHint}>{`Column ${col.columnLetter}${mapped ? ' · uses mapped data' : filled ? '' : ' · leave empty to skip'}`}</Text>
+            {showChips ? <VariableChips chips={chips} onInsert={(token) => updateColumnValue(col.key, `${colText}${token}`)} /> : null}
+          </View>;
+        })}
+      </View> : null}
+    </>}
+    </>}
   </View>;
 }
 
@@ -1151,6 +1194,7 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
   sources: MappingSource[]; onChange: (value: unknown) => void; open?: boolean; onToggle?: () => void;
 }) {
   const [focused, setFocused] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   // Options depend on the account and the step's other settings, never on this field's own value.
   const dependsOn = useMemo(() => JSON.stringify(Object.entries(input).filter(([key]) => key !== field.key).sort(([a], [b]) => a.localeCompare(b))), [input, field.key]);
   const optionsKey = field.dynamicOptions && connectionId ? `options:${appKey}:${field.dynamicOptions}:${connectionId}:${dependsOn}` : null;
@@ -1189,9 +1233,9 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
 
   const chips = useMemo(() => buildMappingChips(sources), [sources]);
 
-  return <View style={[styles.field, open && styles.fieldOpen]}>
-    <Text style={styles.fieldLabel}>{field.label}{field.required ? <Text style={styles.required}> *</Text> : null}</Text>
-    {field.helpText ? <Text style={styles.hint}>{field.helpText}</Text> : null}
+  const textual = field.type !== 'select' && field.type !== 'boolean';
+  return <View style={[styles.fRow, open && styles.fieldOpen]}>
+    <Text style={styles.fLabel}>{field.label}{field.required ? <Text style={styles.required}> *</Text> : null}</Text>
 
     {field.type === 'boolean' ? <Pressable accessibilityRole="switch" accessibilityState={{ checked: value === true }} onPress={() => onChange(!(value === true))} style={styles.toggleRow}>
       <View style={[styles.toggle, value === true && styles.toggleOn]}><View style={[styles.knob, value === true && styles.knobOn]} /></View>
@@ -1221,23 +1265,31 @@ function FieldInput({ appKey, field, value, input, connectionId, sources, onChan
           <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void loadChoices(true)}><Text style={styles.retry}>Retry</Text></Pressable>
         </View> : null}
       </> : null}
-      {field.type === 'select' ? null : <TextInput
-        accessibilityLabel={field.label}
-        autoCapitalize="none"
-        autoCorrect={false}
-        multiline={field.type === 'text' || field.type === 'json'}
-        onBlur={() => setTimeout(() => setFocused(false), 150)}
-        onChangeText={onChange}
-        onFocus={() => setFocused(true)}
-        placeholder={field.placeholder ?? ''}
-        placeholderTextColor="#A4A6A0"
-        keyboardType={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email-address' : 'default'}
-        style={[styles.input, (field.type === 'text' || field.type === 'json') && styles.inputMultiline, focused && styles.inputFocused]}
-        value={text}
-      />}
+      {field.type === 'select' ? null : <View style={[styles.fBox, focused && styles.fBoxFocused]}>
+        <TextInput
+          accessibilityLabel={field.label}
+          autoCapitalize="none"
+          autoCorrect={false}
+          multiline={field.type === 'text' || field.type === 'json'}
+          onBlur={() => setTimeout(() => setFocused(false), 150)}
+          onChangeText={onChange}
+          onFocus={() => setFocused(true)}
+          placeholder={field.placeholder ?? ''}
+          placeholderTextColor="#9CA3AF"
+          keyboardType={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email-address' : 'default'}
+          style={[styles.fInput, (field.type === 'text' || field.type === 'json') && styles.fInputMulti]}
+          value={text}
+        />
+        <Pressable accessibilityLabel={`Insert data into ${field.label}`} accessibilityRole="button" hitSlop={6}
+          onPress={() => setPickerOpen((v) => !v)}
+          style={({ pressed }) => [styles.fPlus, pickerOpen && styles.fPlusOn, pressed && styles.pressed]}>
+          <IconifyIcon color={pickerOpen ? '#FFFFFF' : '#2F6BEA'} name="lucide:plus" size={16} />
+        </Pressable>
+      </View>}
     </>}
 
-    {focused && chips.length ? <VariableChips chips={chips} onInsert={(token) => onChange(`${text}${token}`)} /> : null}
+    {field.helpText ? <Text style={styles.fHint}>{field.helpText}</Text> : null}
+    {textual && pickerOpen ? <VariableChips chips={chips} onInsert={(token) => onChange(`${text}${token}`)} /> : null}
   </View>;
 }
 
@@ -1304,21 +1356,96 @@ function isBlank(value: unknown) {
 }
 
 const styles = StyleSheet.create({
+  vSection: { fontSize: 12.5, fontWeight: '600', color: '#8A8A8A', marginTop: 18, marginBottom: 8, marginLeft: 4 },
+  vRowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E3E3E6' },
+  vRingText: { fontSize: 11.5, fontWeight: '700', color: '#111111', fontVariant: ['tabular-nums'] },
+  vNotice: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 12, borderRadius: 14, backgroundColor: '#FFF6E5' },
+  vNoticeText: { flex: 1, fontSize: 13, lineHeight: 18, color: '#5C4A1F' },
+  vList: { borderRadius: 16, backgroundColor: '#F5F5F5', paddingHorizontal: 16 },
+  vListRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 58, paddingVertical: 10 },
+  vListTitle: { fontSize: 15, fontWeight: '500', color: '#111111', letterSpacing: -0.2 },
+  vListHint: { fontSize: 12.5, lineHeight: 17, color: '#8A8A8A', marginTop: 2 },
+  vLoading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 24 },
+  vLoadingText: { fontSize: 13.5, color: '#8A8A8A' },
+  vEmptyAccount: { alignItems: 'center', gap: 4, paddingVertical: 22, paddingHorizontal: 20, borderRadius: 18, backgroundColor: '#F5F5F5' },
+  vListRowOn: { backgroundColor: '#F5F5F5' },
+  vListRowPressed: { backgroundColor: '#F7F7F8' },
+  vRowBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E3E3E6' },
+  vCircle: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: '#EAEAEA', backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  vGrabZone: { alignItems: 'center', justifyContent: 'center', height: 26, marginHorizontal: -20 },
+  vGrabber: { width: 38, height: 5, borderRadius: 3, backgroundColor: '#E4E4E4' },
+  vHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 2, paddingBottom: 12 },
+  vAppIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  vTitle: { fontSize: 22, fontWeight: '800', color: '#111111', letterSpacing: -0.7 },
+  vSub: { fontSize: 13, color: '#8A8A8A', marginTop: 2 },
+  vContent: { paddingBottom: 16 },
+  vIntro: { fontSize: 12.5, lineHeight: 17, color: '#8A8A8A', marginBottom: 10, marginLeft: 4, marginTop: -4 },
+  vGroup: { borderRadius: 16, backgroundColor: '#F5F5F5', paddingHorizontal: 16 },
+  vRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 },
+  vLocked: { opacity: 0.55 },
+  vPressed: { opacity: 0.6 },
+  vLabel: { fontSize: 12.5, color: '#8A8A8A' },
+  vValue: { fontSize: 15, fontWeight: '500', color: '#111111', letterSpacing: -0.2, marginTop: 2 },
+  vValueMuted: { color: '#A0A0A5', fontWeight: '400' },
+  vRadio: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: '#CFCFD4', alignItems: 'center', justifyContent: 'center' },
+  vRadioOn: { borderColor: ACCENT },
+  vRadioDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: ACCENT },
+  vFooter: { flexDirection: 'row', gap: 10, paddingTop: 12 },
+  vBtn: { flex: 1, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
+  vBtnSecondary: { backgroundColor: '#F5F5F5' },
+  vBtnSecondaryText: { fontSize: 14.5, fontWeight: '600', color: '#111111', letterSpacing: -0.2 },
+  vBtnPrimary: { backgroundColor: '#25262B' },
+  vBtnPrimaryText: { fontSize: 14.5, fontWeight: '600', color: '#FFFFFF', letterSpacing: -0.2 },
+  vBtnDisabled: { backgroundColor: '#F5F5F5' },
+  vBtnDisabledText: { color: '#A0A0A5' },
+  shList: { marginTop: 4 },
+  rowSelectPressed: { opacity: 0.6 },
+  formField: { marginTop: 18 },
+  formFieldLast: {},
+  formLabel: { fontSize: 13.5, fontWeight: '600', color: '#111111', letterSpacing: -0.1, marginBottom: 8 },
+  formSelect: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, paddingLeft: 14, paddingRight: 12, borderRadius: 14, backgroundColor: '#F5F5F5' },
+  formSelectDisabled: { opacity: 0.5 },
+  formValue: { fontSize: 15.5, fontWeight: '500', color: '#111111', letterSpacing: -0.2 },
+  formPlaceholder: { color: '#9A9A9F', fontWeight: '400' },
+  formSub: { fontSize: 12, color: '#8A8A8A', marginTop: 2 },
+  shRoot: { paddingTop: 4 },
+  shSectionHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10, marginTop: -4, marginLeft: 4 },
+  shSectionTitle: { fontSize: 18, fontWeight: '700', color: '#111111', letterSpacing: -0.4 },
+  shSectionSub: { fontSize: 12.5, lineHeight: 17, color: '#8A8A8A' },
+  shRefresh: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 28, paddingHorizontal: 10, borderRadius: 14, backgroundColor: '#F5F5F5' },
+  shRefreshText: { fontSize: 13, fontWeight: '600', color: '#111111' },
+  shEmpty: { alignItems: 'center', gap: 6, paddingVertical: 26, paddingHorizontal: 24, borderRadius: 16, backgroundColor: '#F5F5F5' },
+  shEmptyIcon: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  shEmptyTitle: { fontSize: 15, fontWeight: '600', color: '#111111' },
+  shEmptyText: { fontSize: 13, lineHeight: 18, color: '#8A8A8A', textAlign: 'center' },
+  shRows: {},
+  shRow: { paddingVertical: 12 },
+  shRowLast: {},
+  shRowHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
+  shCol: { minWidth: 18, height: 18, paddingHorizontal: 4, borderRadius: 5, backgroundColor: '#E6E6E9', alignItems: 'center', justifyContent: 'center' },
+  shColOn: { backgroundColor: '#DDF3E7' },
+  shColText: { fontSize: 10.5, fontWeight: '700', color: '#6E6E73' },
+  shColTextOn: { color: '#178A57' },
+  shRowName: { flex: 1, fontSize: 12.5, fontWeight: '400', color: '#8A8A8A' },
+  shRowNameMuted: { color: '#8A8A8A', fontWeight: '500' },
+  shTag: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  shTagText: { fontSize: 12, fontWeight: '500', color: '#2F6BEA' },
+  shInputWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 34 },
+  shInputWrapFocused: {},
+  shInput: { flex: 1, minWidth: 0, minHeight: 32, maxHeight: 120, paddingVertical: 6, fontSize: 15, fontWeight: '500', color: '#111111', outlineStyle: 'none' } as object,
+  shInsert: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  shInsertOn: { backgroundColor: '#111111', borderColor: '#111111' },
   layer: { ...StyleSheet.absoluteFill, zIndex: 100, elevation: 100 } as object,
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: '#0E0F11' } as object,
   drawerFrame: { position: 'absolute', left: 8, right: 8, bottom: 8, height: '72%' },
   drawer: {
     // Floating card inset from the screen edges, rounded on every corner.
-    flex: 1, paddingBottom: 18,
-    borderRadius: 40, borderCurve: 'continuous', backgroundColor: '#FFFFFF',
+    flex: 1, paddingBottom: 16,
+    borderRadius: 32, borderCurve: 'continuous', backgroundColor: '#FFFFFF',
     paddingHorizontal: 20, overflow: 'hidden',
     boxShadow: '0 12px 40px rgba(16,17,20,0.16)',
   } as object,
   grabberArea: { marginHorizontal: -20, height: 44 },
-  appBadge: {
-    position: 'absolute', top: -BADGE_H, alignSelf: 'center', width: BADGE_W, height: BADGE_H + 1,
-    alignItems: 'center', paddingTop: 10,
-  },
   grabber: { alignSelf: 'center', width: 38, height: 5, borderRadius: 3, backgroundColor: '#E4E4E4', marginTop: 10 },
   topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
   roundBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#F5F5F3', alignItems: 'center', justifyContent: 'center' },
@@ -1339,9 +1466,9 @@ const styles = StyleSheet.create({
   subtitle: { marginTop: 4, fontSize: 13, lineHeight: 18, color: '#7A7C76', textAlign: 'center', paddingHorizontal: 12 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20, gap: 16 },
   content: { paddingTop: 0, paddingBottom: 16 },
-  label: { fontSize: 13, fontWeight: '600', color: '#6E7076', marginBottom: 8, marginTop: 14, marginLeft: 4, letterSpacing: -0.1 },
+  label: { fontSize: 16.5, fontWeight: '600', color: '#111111', marginBottom: 12, marginTop: 18, letterSpacing: -0.3 },
   required: { color: '#E5484D' },
-  hint: { color: '#8A8B87', fontSize: 12.5, lineHeight: 18, marginBottom: 10 },
+  hint: { color: '#8A8A8A', fontSize: 12.5, lineHeight: 17, marginBottom: 8 },
   list: { gap: 8 },
   option: {
     minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12,
@@ -1355,13 +1482,14 @@ const styles = StyleSheet.create({
   // casts a grey slab on Android; the panel's box-shadow is enough).
   dropdownOpen: { position: 'relative', zIndex: 30 },
   select: {
-    height: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 14,
-    borderRadius: 18, backgroundColor: '#F4F4F6', borderWidth: 1, borderColor: 'transparent',
+    minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12,
+    borderRadius: 12, backgroundColor: '#FFFFFF',
   },
   selectOpen: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
-  selectTitle: { fontSize: 15, fontWeight: '600', color: '#25262B', letterSpacing: -0.2 },
-  selectPlaceholder: { color: '#9A9BA1', fontWeight: '500' },
-  selectSub: { fontSize: 12, color: '#8A8B87', marginTop: 1 },
+  selectDisabled: { opacity: 0.55 },
+  selectTitle: { fontSize: 15, fontWeight: '500', color: '#111111', letterSpacing: -0.1 },
+  selectPlaceholder: { color: '#9A9A9A', fontWeight: '500' },
+  selectSub: { fontSize: 12, color: '#8A8A8A', marginTop: 1 },
   chevron: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   chevronOpen: { transform: [{ rotate: '180deg' }] },
   menuPanel: {
@@ -1381,20 +1509,29 @@ const styles = StyleSheet.create({
   },
   pickerHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 6, paddingBottom: 12 },
   pickerTitleWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  pickerTitle: { flexShrink: 1, textAlign: 'center', fontSize: 16, fontWeight: '700', color: '#141518', letterSpacing: -0.3 },
+  pickerTitle: { flexShrink: 1, textAlign: 'center', fontSize: 17, fontWeight: '700', color: '#111111', letterSpacing: -0.4 },
   pickerBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: '#D6D7D2', backgroundColor: '#FAFAF9' },
   pickerBadgeText: { fontSize: 11.5, fontWeight: '600', color: '#555753' },
   pickerClose: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#F4F4F2', alignItems: 'center', justifyContent: 'center' },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 46, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#F4F4F6', marginBottom: 8 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 46, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#F4F4F6', marginBottom: 6 },
   searchInput: { flex: 1, height: '100%', fontSize: 14.5, color: '#141518', outlineStyle: 'none' } as object,
   pickerList: { paddingVertical: 4 },
   pickerEmpty: { textAlign: 'center', color: '#8A8B87', fontSize: 13.5, paddingVertical: 28 },
-  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, minHeight: 54, borderRadius: 16 },
-  menuRowOn: { backgroundColor: '#F1F1F3' },
-  menuRowPressed: { backgroundColor: '#F1F1F3' },
-  menuLabel: { fontSize: 15, fontWeight: '500', color: '#141518', letterSpacing: -0.1 },
+  pickerLoading: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8, paddingVertical: 24 },
+  pickerLoadingText: { color: '#555753', fontSize: 14 },
+  pickerErrorBox: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, marginBottom: 8, borderRadius: 14, backgroundColor: '#F5F5F3' },
+  pickerFooter: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E6E6E3', paddingTop: 12 },
+  sheetPickerFooter: { gap: 8 },
+  sheetCountText: { fontSize: 12.5, color: '#8A8A8A' },
+  sheetActionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sheetActionBtn: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, borderRadius: 999, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E6E6E8' },
+  sheetActionText: { fontSize: 13.5, fontWeight: '500', color: '#111111' },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4, paddingVertical: 12, minHeight: 54, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#EDEDEF' },
+  menuRowOn: {},
+  menuRowPressed: { opacity: 0.55 },
+  menuLabel: { fontSize: 15, fontWeight: '500', color: '#111111', letterSpacing: -0.2 },
   menuLabelOn: { fontWeight: '600' },
-  menuHint: { fontSize: 12, color: '#8A8B87', marginTop: 2, lineHeight: 16 },
+  menuHint: { fontSize: 12.5, color: '#8A8A8A', marginTop: 2, lineHeight: 17 },
   check: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: '#D4D5D1', alignItems: 'center', justifyContent: 'center' },
   checkOn: { backgroundColor: '#25262B', borderColor: '#25262B' },
   changeApp: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, alignSelf: 'center', marginTop: 14, paddingVertical: 10, paddingHorizontal: 16 },
@@ -1418,25 +1555,52 @@ const styles = StyleSheet.create({
   },
   addIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#F1F1F3', alignItems: 'center', justifyContent: 'center' },
   googleBtn: {
-    height: 52, marginTop: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
-    borderRadius: 26, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DADCE0',
+    height: 48, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
+    borderRadius: 24, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E4E4E7',
   },
-  googleBtnText: { fontSize: 15, fontWeight: '600', color: '#25262B', letterSpacing: -0.2 },
+  googleBtnText: { fontSize: 14.5, fontWeight: '600', color: '#111111', letterSpacing: -0.2 },
   addText: { fontSize: 13.5, fontWeight: '600', color: '#141518' },
   connectDisabled: { opacity: 0.5 },
+  reauthBanner: { backgroundColor: '#F5F5F3', borderRadius: 16, gap: 8, marginTop: 10, padding: 12 },
+  reauthText: { color: '#555753', fontSize: 14, lineHeight: 20 },
+  reauthBtn: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44, paddingHorizontal: 14, backgroundColor: '#25262B', borderRadius: 22 },
+  reauthBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
   message: { color: '#21825B', fontSize: 12, lineHeight: 17, marginTop: 10, marginLeft: 4 },
   error: { color: '#B42318', fontSize: 12.5, lineHeight: 18 },
-  field: { marginBottom: 14 },
+  field: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E3E3E6' },
   fieldOpen: { zIndex: 30 },
   errorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8, marginHorizontal: 4 },
   retry: { fontSize: 13, fontWeight: '600', color: '#141518' },
-  fieldLabel: { fontSize: 13, fontWeight: '600', color: '#141518', marginBottom: 6, marginLeft: 2, letterSpacing: -0.1 },
+  fieldLabel: { fontSize: 12.5, fontWeight: '400', color: '#8A8A8A', marginBottom: 4 },
+  fieldHeaderRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
+  radioBox: {},
+  radioOption: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#F0F0F0' },
+  radioOptionOn: {},
+  radioOuter: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: '#CFCFD4', alignItems: 'center', justifyContent: 'center' },
+  radioOuterOn: { borderColor: '#2F6BEA' },
+  radioInner: { width: 12, height: 12, borderRadius: 6, backgroundColor: '#2F6BEA' },
+  radioLabel: { fontSize: 15, fontWeight: '400', color: '#111111' },
+  radioLabelOn: { fontWeight: '600' },
+  columnsSection: { paddingTop: 18 },
+  columnsHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 22 },
+  columnsTitle: { color: '#111111', fontSize: 16.5, fontWeight: '600', letterSpacing: -0.3 },
+  refreshFieldsBtn: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 },
+  refreshFieldsText: { fontSize: 13.5, fontWeight: '600', color: '#111111' },
+  columnsLoading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
+  emptyHeadersBox: { gap: 4, borderRadius: 14, backgroundColor: '#F4F4F6', padding: 14, marginTop: 12 },
+  emptyHeadersTitle: { color: '#111111', fontSize: 14.5, fontWeight: '600' },
+  colSubHint: { color: '#8A8A8A', fontSize: 13.5, fontWeight: '400' },
+  colInputWrap: { flexDirection: 'row', alignItems: 'center', minHeight: 50, gap: 4, paddingLeft: 2, paddingRight: 4, borderRadius: 14, borderWidth: 1.5, borderColor: 'transparent', backgroundColor: '#F4F4F6' },
+  colInputWrapFocused: { backgroundColor: '#FFFFFF', borderColor: '#2F6BEA' },
+  colInput: { flex: 1, minWidth: 0, minHeight: 44, paddingHorizontal: 12, fontSize: 15, color: '#111111', outlineStyle: 'none' } as object,
+  insertBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E6E6E8' },
+  insertBtnActive: { backgroundColor: '#2F6BEA', borderColor: '#2F6BEA' },
   input: {
-    minHeight: 52, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 14, fontSize: 15, color: '#25262B',
-    backgroundColor: '#F4F4F6', borderWidth: 1, borderColor: 'transparent', outlineStyle: 'none',
+    minHeight: 32, paddingVertical: 4, fontSize: 15, fontWeight: '500', color: '#111111',
+    backgroundColor: 'transparent', outlineStyle: 'none',
   } as object,
-  inputFocused: { backgroundColor: '#FFFFFF', borderColor: '#25262B' },
-  inputMultiline: { minHeight: 100, borderRadius: 16, textAlignVertical: 'top' },
+  inputFocused: {},
+  inputMultiline: { minHeight: 64, textAlignVertical: 'top' },
   choiceWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
   choice: { paddingVertical: 11, paddingHorizontal: 18, borderRadius: 999, backgroundColor: '#F1F1F3' },
   choiceSelected: { backgroundColor: '#25262B' },
@@ -1450,10 +1614,29 @@ const styles = StyleSheet.create({
   knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#FFFFFF' },
   knobOn: { transform: [{ translateX: 18 }] },
   selectText: { fontSize: 14, color: '#141518', fontWeight: '500' },
-  mapHint: { fontSize: 12, color: '#8A8B87', fontWeight: '600', marginTop: 10, marginBottom: 8, marginLeft: 4 },
-  chip: { maxWidth: 200, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 14, backgroundColor: '#F5F5F3' },
-  chipLabel: { fontSize: 12, fontWeight: '600', color: '#141518' },
-  chipSample: { fontSize: 11, color: '#8A8B87', marginTop: 2 },
+  mapHint: { fontSize: 12.5, color: '#8A8A8A', fontWeight: '500', marginTop: 12, marginBottom: 8 },
+  mapEmpty: { color: '#555753', fontSize: 14, lineHeight: 20, marginTop: 8 },
+  fGroup: { gap: 18 },
+  fRow: { gap: 6 },
+  fLabel: { fontSize: 14, fontWeight: '600', color: '#111827' },
+  fBox: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 46, paddingLeft: 14, paddingRight: 8, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: '#D1D5DB', backgroundColor: '#FFFFFF' },
+  fBoxFocused: { borderColor: '#2F6BEA', borderWidth: 1.5 },
+  fInput: { flex: 1, minWidth: 0, minHeight: 34, maxHeight: 120, paddingVertical: 6, fontSize: 15, fontWeight: '400', color: '#111827', backgroundColor: 'transparent', outlineStyle: 'none' } as object,
+  fInputMulti: { minHeight: 64, textAlignVertical: 'top' },
+  fPlus: { width: 30, height: 30, borderRadius: 8, backgroundColor: '#EEF3FE', alignItems: 'center', justifyContent: 'center' },
+  fPlusOn: { backgroundColor: '#2F6BEA' },
+  fHint: { fontSize: 13, color: '#6B7280', lineHeight: 18 },
+  varList: { marginTop: 2, borderRadius: 10, borderWidth: 1, borderColor: '#E5E7EB', backgroundColor: '#F9FAFB', overflow: 'hidden' },
+  varListTitle: { fontSize: 12, fontWeight: '600', color: '#6B7280', paddingHorizontal: 14, paddingTop: 10, paddingBottom: 6 },
+  varScroll: { maxHeight: 220 },
+  varRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10 },
+  varRowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E5E7EB' },
+  varRowPressed: { backgroundColor: '#EEF3FE' },
+  varLabel: { fontSize: 14, fontWeight: '500', color: '#111827' },
+  varSample: { fontSize: 12, color: '#6B7280', marginTop: 1 },
+  chip: { maxWidth: 230, height: 32, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 16, backgroundColor: '#FFFFFF' },
+  chipLabel: { fontSize: 13, fontWeight: '500', color: '#111111' },
+  chipSample: { fontSize: 11, color: '#8A8A8A' },
   empty: { alignItems: 'center', paddingVertical: 18, paddingHorizontal: 16 },
   emptyIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#F5F5F3', alignItems: 'center', justifyContent: 'center' },
   emptyTitle: { marginTop: 10, fontSize: 15, fontWeight: '700', color: '#141518', letterSpacing: -0.3 },

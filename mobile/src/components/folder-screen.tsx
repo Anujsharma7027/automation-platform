@@ -10,9 +10,9 @@ import { useAuth } from '@/auth/auth-context';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
 
-type Icon = `${string}:${string}`;
+export type Icon = `${string}:${string}`;
 type Status = 'live' | 'draft' | 'stopped' | 'error';
-type Zap = { id: string; name: string; icons: Icon[]; status: Status; meta: string; runs?: string; owner: string };
+export type Zap = { id: string; name: string; icons: Icon[]; status: Status; meta: string; runs?: string; owner: string };
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -23,9 +23,9 @@ const SELECTION = Platform.OS === 'android' ? 'rgba(47,107,234,0.26)' : INK;
 
 const APP_NAMES: Record<string, string> = {
   'logos:google-gmail': 'Gmail', 'logos:slack-icon': 'Slack', 'logos:discord-icon': 'Discord', 'logos:notion-icon': 'Notion', 'logos:airtable': 'Airtable',
-  'logos:google-calendar': 'Calendar', 'logos:google-drive-2020': 'Drive', 'logos:github-icon': 'GitHub', 'logos:webhooks': 'Webhooks', 'logos:openai-icon': 'ChatGPT',
+  'logos:google-calendar': 'Calendar', 'thesvg-color:google-drive-2026': 'Drive', 'logos:github-icon': 'GitHub', 'logos:webhooks': 'Webhooks', 'logos:openai-icon': 'ChatGPT',
 };
-const POOL: Icon[] = ['logos:google-gmail', 'logos:slack-icon', 'logos:notion-icon', 'logos:airtable', 'logos:google-calendar', 'logos:google-drive-2020', 'logos:openai-icon'];
+const POOL: Icon[] = ['logos:google-gmail', 'logos:slack-icon', 'logos:notion-icon', 'logos:airtable', 'logos:google-calendar', 'thesvg-color:google-drive-2026', 'logos:openai-icon'];
 const NAMES = [
   'Send new leads to Slack', 'Save attachments to Drive', 'Summarize emails with AI', 'Log form replies in Airtable', 'Post release notes',
   'Create tasks from starred mail', 'Daily digest to channel', 'Sync meetings to Notion', 'Welcome new subscribers', 'Archive invoices',
@@ -75,8 +75,8 @@ const ACCOUNTS = [
   { key: 'Side Projects', hint: 'Workspace · 3 members', icon: 'lucide:rocket' as Icon },
 ];
 
-type MenuItem = { label: string; icon: Icon; onPress: () => void; destructive?: boolean; divider?: boolean };
-type Anchor = { top?: number; bottom?: number; right: number };
+export type MenuItem = { label: string; icon: Icon; onPress: () => void; destructive?: boolean; divider?: boolean };
+export type Anchor = { top?: number; bottom?: number; right: number };
 type Dialog = { kind: 'rename' | 'delete' | 'move' | 'owner' | 'copy'; ids: string[] } | null;
 
 let seq = 0;
@@ -109,6 +109,12 @@ export function FolderScreen() {
   useEffect(() => {
     if (!selecting) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { setSelected(new Set()); return true; });
+    return () => sub.remove();
+  }, [selecting]);
+  // Registered after the mounted Workflows tab's handler, so it runs first and returns there.
+  useEffect(() => {
+    if (selecting) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { router.dismissTo('/workflows'); return true; });
     return () => sub.remove();
   }, [selecting]);
   useEffect(() => {
@@ -193,9 +199,9 @@ export function FolderScreen() {
           showsVerticalScrollIndicator={false}>
           <View style={styles.content}>
             <View style={styles.header}>
-              <Animated.View style={[styles.titleRow, { opacity: bigFade }]}>
-                {selecting ? null : <Pressable accessibilityLabel="Back to folders" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
-                  <IconifyIcon color={INK} name="lucide:chevron-left" size={26} />
+              <Animated.View style={[styles.titleRow, { marginRight: selecting ? 132 : 88 }, { opacity: bigFade }]}>
+                {selecting ? null : <Pressable accessibilityLabel="Back to folders" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.backPressed]}>
+                  <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
                 </Pressable>}
                 <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{title}</Text>
               </Animated.View>
@@ -251,8 +257,8 @@ export function FolderScreen() {
         </Animated.View>
         <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
           <Animated.View pointerEvents="box-none" style={[styles.barTitleWrap, { opacity: barFade, transform: [{ translateY: barTitleY }] }]}>
-            {selecting ? null : <Pressable accessibilityLabel="Back to folders" hitSlop={8} onPress={back} style={styles.barBack}>
-              <IconifyIcon color={INK} name="lucide:chevron-left" size={20} />
+            {selecting ? null : <Pressable accessibilityLabel="Back to folders" hitSlop={8} onPress={back} style={({ pressed }) => [styles.barBack, pressed && styles.backPressed]}>
+              <IconifyIcon color={INK} name="lucide:arrow-left" size={17} />
             </Pressable>}
             <View pointerEvents="none" style={{ flex: 1 }}>
               <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
@@ -324,7 +330,7 @@ function IconStack({ icons, size = 38 }: { icons: Icon[]; size?: number }) {
   </View>;
 }
 
-function ZapCard({ zap, selecting, selected, onPress, onLongPress, onMore }: {
+export function ZapCard({ zap, selecting, selected, onPress, onLongPress, onMore }: {
   zap: Zap; selecting: boolean; selected: boolean; onPress: () => void; onLongPress: () => void; onMore: (x: number, y: number, w: number, h: number) => void;
 }) {
   const live = zap.status === 'live';
@@ -359,7 +365,7 @@ function ZapCard({ zap, selecting, selected, onPress, onLongPress, onMore }: {
 }
 
 /** Frosted dropdown matching the Workflows and Activity menus; closes on any outside tap. */
-function ContextMenu({ items, anchor, onClose, checked }: { items: MenuItem[]; anchor: Anchor; onClose: () => void; checked?: string }) {
+export function ContextMenu({ items, anchor, onClose, checked }: { items: MenuItem[]; anchor: Anchor; onClose: () => void; checked?: string }) {
   const anim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.spring(anim, { damping: 20, mass: 0.7, stiffness: 320, toValue: 1, useNativeDriver: NATIVE }).start();
@@ -388,7 +394,7 @@ function ContextMenu({ items, anchor, onClose, checked }: { items: MenuItem[]; a
 }
 
 /** Same small centred dialog as the workflow canvas. */
-function ConfirmDialog({ title, message, action, onConfirm, onClose }: { title: string; message: string; action: string; onConfirm: () => void; onClose: () => void }) {
+export function ConfirmDialog({ title, message, action, onConfirm, onClose }: { title: string; message: string; action: string; onConfirm: () => void; onClose: () => void }) {
   const anim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(anim, { toValue: 1, duration: 200, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE }).start();
@@ -527,11 +533,12 @@ const styles = StyleSheet.create({
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   titleRow: { alignItems: 'center', flex: 1, flexDirection: 'row', marginRight: 130 },
-  back: { marginLeft: -6, marginRight: 2 },
+  back: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 10, paddingRight: 1, width: 34 },
+  backPressed: { backgroundColor: SURFACE },
   title: { ...t, flexShrink: 1, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
   topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
   barTitleWrap: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 4, marginRight: 12 },
-  barBack: { marginLeft: -6 },
+  barBack: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 6, paddingRight: 1, width: 34 },
   barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
   barSub: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
