@@ -3,7 +3,7 @@ import { Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, 
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/auth/auth-context';
@@ -12,7 +12,6 @@ import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { AiPrompt } from '@/components/explore-screen';
 import { Anchor, ContextMenu, MenuItem, Zap, ZapCard } from '@/components/folder-screen';
 import { IconifyIcon } from '@/components/iconify-icon';
-import { FolderArt } from '@/components/workflows-screen';
 import { Template, TemplateCard } from '@/components/template-card';
 import { Fonts } from '@/constants/theme';
 
@@ -53,6 +52,32 @@ export function topApps(workflow: Workflow): IconName[] {
     }
     const icons = [...new Set(ordered.map((n) => n.icon).filter((icon): icon is IconName => Boolean(icon)))];
     return icons.length ? icons.slice(0, 2) : ['lucide:workflow'];
+}
+
+function TeamsArt({ width }: { width: number }) {
+    return (
+        <Svg width={width} height={width * 1.11} viewBox="0 0 200 222">
+            <Defs>
+                <LinearGradient id="teamFront" x1="0%" y1="0%" x2="65%" y2="100%">
+                    <Stop offset="0" stopColor="#9DADFA" />
+                    <Stop offset="1" stopColor="#6174DE" />
+                </LinearGradient>
+            </Defs>
+            <G transform="rotate(-15 65 106)">
+                <Rect x={17} y={46} width={96} height={120} rx={19} fill="#FCDB76" />
+                <Circle cx={58} cy={83} r={15} fill="#FFF9E7" />
+                <Path d="M30 128C30 97 86 97 86 128Q86 134 80 134H36Q30 134 30 128Z" fill="#FFF9E7" />
+            </G>
+            <G transform="rotate(15 135 106)">
+                <Rect x={87} y={46} width={96} height={120} rx={19} fill="#F6A59F" />
+                <Circle cx={142} cy={83} r={15} fill="#FFF3F1" />
+                <Path d="M114 128C114 97 170 97 170 128Q170 134 164 134H120Q114 134 114 128Z" fill="#FFF3F1" />
+            </G>
+            <Rect x={49} y={68} width={102} height={124} rx={21} fill="url(#teamFront)" stroke="#FFFFFF" strokeWidth={5} />
+            <Circle cx={100} cy={112} r={18} fill="#FFFFFF" />
+            <Path d="M68 162C68 128 132 128 132 162Q132 169 125 169H75Q68 169 68 162Z" fill="#FFFFFF" />
+        </Svg>
+    );
 }
 
 /** Maps saved workflows onto the folder screen's card model. */
@@ -140,10 +165,9 @@ export function Dashboard() {
                     <View style={styles.content}>
                         <AiPrompt inputRef={aiRef} minHeight={92} onSend={() => setNotice('AI workflow builder is on the way')} onTouchInside={() => { touchInside.current = true; }} />
 
-                        {/* Opens the Teams page once it exists; built from the Workflows folder card pieces. */}
-                        <Pressable accessibilityHint="Opens Teams" accessibilityLabel="Teams" accessibilityRole="button" onPress={() => undefined}
+                        <Pressable accessibilityHint="Opens Teams" accessibilityLabel="Teams" accessibilityRole="button" onPress={() => router.push('/teams')}
                             style={({ pressed }) => [styles.teams, pressed && styles.teamsPressed]}>
-                            <FolderArt id="home-teams" papers={['white', 'yellow', 'red']} width={62} />
+                            <TeamsArt width={62} />
                             <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text style={styles.teamsTitle}>Teams</Text>
                                 <Text numberOfLines={1} style={styles.teamsSub}>Shared folders and workflows</Text>
