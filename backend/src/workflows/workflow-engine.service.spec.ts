@@ -497,7 +497,7 @@ describe('ActionExecution instrumentation', () => {
     expect(calls.length).toBe(2); // one start, one success
     const [filter, , options] = calls[0];
     expect(filter).toEqual({ runId: RUN_ID.toString(), stepId: 's1', state: 'pending' });
-    expect(options).toMatchObject({ upsert: true, new: true, returnDocument: 'after' });
+    expect(options).toMatchObject({ upsert: true, returnDocument: 'after' });
     const update = startOf(calls, 0);
     // Attempt counter incremented on first invocation.
     expect(update[0].$set.attemptCount.$add).toEqual([{ $ifNull: ['$attemptCount', 0] }, 1]);

@@ -588,7 +588,7 @@ export class WorkflowEngine {
           { $set: { idempotencyKey: `${runId}:${stepId}`, provider: step.app, operation: step.operation } },
           { $set: { reconcile: { $ifNull: ['$reconcile', { status: 'not_required' }] } } },
         ],
-        { upsert: true, new: true, returnDocument: 'after', updatePipeline: true },
+        { upsert: true, returnDocument: 'after', updatePipeline: true },
       ).exec();
 
       if (!claimed || claimed.lease?.owner !== claimToken) {
@@ -680,7 +680,7 @@ export class WorkflowEngine {
             },
           },
         ],
-        { new: true, updatePipeline: true },
+        { returnDocument: 'after', updatePipeline: true },
       ).exec();
     } catch (error) {
       this.logger.error(`ActionExecution success instrumentation failed for run ${runId} step ${stepId}: ${errorMessage(error)}`);
@@ -740,7 +740,7 @@ export class WorkflowEngine {
             },
           },
         ],
-        { new: true, updatePipeline: true },
+        { returnDocument: 'after', updatePipeline: true },
       ).exec();
     } catch (error) {
       this.logger.error(`ActionExecution error instrumentation failed for run ${runId} step ${stepId}: ${errorMessage(error)}`);

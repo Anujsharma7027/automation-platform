@@ -61,12 +61,12 @@ export class UsersService {
         $set: { ...set, 'auth.provider': 'google', 'auth.googleSub': googleSub },
         $addToSet: { 'auth.providers': { provider: 'google', providerId: googleSub } },
       },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).select('+googleSub').exec() as Promise<UserDocument | null>;
   }
 
   async markVerified(id: string): Promise<void> {
-    const user = await this.users.findByIdAndUpdate(id, { isEmailVerified: true, emailVerified: true }, { new: true }).exec();
+    const user = await this.users.findByIdAndUpdate(id, { isEmailVerified: true, emailVerified: true }, { returnDocument: 'after' }).exec();
     if (!user) throw new NotFoundException('Account not found');
   }
 

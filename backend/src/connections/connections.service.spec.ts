@@ -173,7 +173,7 @@ describe('ConnectionsService', () => {
     expect(connectionModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ userId: expect.any(Types.ObjectId), provider: 'google', externalAccountId: 'google-sub-fixture' }),
       expect.objectContaining({ $set: expect.objectContaining({ status: 'CONNECTED', provider: 'google' }) }),
-      expect.objectContaining({ upsert: true, new: true }),
+      expect.objectContaining({ upsert: true, returnDocument: 'after' }),
     );
     expect(connectionModel.findOneAndUpdate.mock.calls[0][1].$set.encryptedAccessToken).toMatch(/^enc:/);
     expect(connectionModel.findOneAndUpdate.mock.calls[0][1].$set.encryptedRefreshToken).toMatch(/^enc:/);

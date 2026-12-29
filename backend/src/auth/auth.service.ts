@@ -248,7 +248,7 @@ export class AuthService {
     await this.otps.findOneAndUpdate(
       { userId, purpose },
       { userId, purpose, codeHash, expiresAt: new Date(Date.now() + OTP_TTL_MS), attempts: 0, lastSentAt: new Date() },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     ).exec();
     try {
       if (purpose === 'verification') await this.mail.sendVerification(email, name, code);
