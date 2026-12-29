@@ -34,6 +34,7 @@ function Routes() {
           <Stack.Screen name="team/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="team-activity" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="template/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
+          <Stack.Screen name="saved-templates" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="notifications" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="linked-apps" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />
           <Stack.Screen name="folder/[id]" options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: '#FFFFFF' } }} />

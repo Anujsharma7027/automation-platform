@@ -1,7 +1,10 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useRef } from 'react';
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { IconifyIcon } from '@/components/iconify-icon';
+import { toggleSaved, useIsSaved } from '@/components/saved-templates-store';
+import { useToast } from '@/components/toast';
 import { Fonts } from '@/constants/theme';
 
 type IconName = `${string}:${string}`;
@@ -38,6 +41,16 @@ export function TemplateCard({
     dark?: boolean;
     onStart?: (title: string) => void;
 }) {
+    const isSaved = useIsSaved(card.id);
+    const toast = useToast();
+    const pop = useRef(new Animated.Value(1)).current;
+    const save = () => {
+        const on = toggleSaved(card);
+        // Quick press-in then a springy settle, so saving feels tactile.
+        pop.setValue(0.7);
+        Animated.spring(pop, { toValue: 1, friction: 4, tension: 220, useNativeDriver: Platform.OS !== 'web' }).start();
+        toast.success(on ? 'Saved to your templates' : 'Removed from saved');
+    };
     const open = () => { if (onStart) onStart(card.title); else openTemplate(card); };
     const visible = card.icons.length > 4 ? card.icons.slice(0, 3) : card.icons;
     const extra = card.icons.length - visible.length;
@@ -67,6 +80,13 @@ export function TemplateCard({
                 </View>
             </View>
             <View style={styles.templateFooter}>
+                <Pressable accessibilityLabel={isSaved ? 'Remove from saved' : 'Save template'} accessibilityRole="button" accessibilityState={{ selected: isSaved }}
+                    hitSlop={12} onPress={save} style={styles.saveButton}>
+                    {({ pressed }) => <Animated.View style={{ opacity: pressed ? 0.55 : 1, transform: [{ scale: pop }] }}>
+                        <IconifyIcon color={isSaved ? '#111111' : 'rgba(17,17,17,0.55)'} name={isSaved ? 'ph:bookmark-simple-fill' : 'ph:bookmark-simple-light'} size={23} />
+                    </Animated.View>}
+                </Pressable>
+                <View style={{ flex: 1 }} />
                 <View style={styles.usedBadge}>
                     <Text style={styles.usedLabel}>Used</Text>
                     <Text style={styles.usedValue}>{card.used}</Text>
@@ -143,7 +163,7 @@ const styles = StyleSheet.create({
     },
     templateFooter: {
         alignItems: 'center',
-        alignSelf: 'flex-end',
+        alignSelf: 'stretch',
         flexDirection: 'row',
         gap: 12,
     },
@@ -190,6 +210,13 @@ const styles = StyleSheet.create({
     },
     startButtonTextDark: {
         color: '#FFFFFF',
+    },
+    // Sits under the icon column: same 52px width, so it lines up with the app icons above.
+    saveButton: {
+        alignItems: 'center',
+        height: 48,
+        justifyContent: 'center',
+        width: 52,
     },
     pressed: { opacity: 0.6 },
     cardPressed: { opacity: 0.92, transform: [{ scale: 0.985 }] },

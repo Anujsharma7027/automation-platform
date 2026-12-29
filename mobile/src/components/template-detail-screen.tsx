@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import { Animated, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -10,6 +10,7 @@ import { ALL } from '@/components/explore-screen';
 import type { Icon } from '@/components/folder-screen';
 import { historyStyles as hs } from '@/components/history-screen';
 import { IconifyIcon } from '@/components/iconify-icon';
+import { toggleSaved, useIsSaved } from '@/components/saved-templates-store';
 import { openedTemplate, type Template } from '@/components/template-card';
 import { useToast } from '@/components/toast';
 import { Fonts } from '@/constants/theme';
@@ -102,7 +103,7 @@ export function TemplateDetailScreen() {
   const toast = useToast();
   const { id } = useLocalSearchParams<{ id: string }>();
   const template = useMemo(() => find(id ?? ''), [id]);
-  const [saved, setSaved] = useState(false);
+  const saved = useIsSaved(id ?? '');
   const blurTarget = useRef<View>(null);
   const topPad = Math.max(insets.top, 16);
   const scrollY = useRef(new Animated.Value(0)).current;
@@ -209,7 +210,7 @@ export function TemplateDetailScreen() {
               <IconifyIcon color={INK} name="lucide:share" size={16} />
             </Pressable>
             <Pressable accessibilityLabel={saved ? 'Remove from saved' : 'Save template'} accessibilityRole="button" accessibilityState={{ selected: saved }}
-              onPress={() => { setSaved(!saved); toast.success(saved ? 'Removed from saved' : 'Template saved'); }} style={({ pressed }) => [hs.circle, saved && hs.circleOn, pressed && hs.pressed]}>
+              onPress={() => toast.success(toggleSaved(template) ? 'Saved to your templates' : 'Removed from saved')} style={({ pressed }) => [hs.circle, saved && hs.circleOn, pressed && hs.pressed]}>
               <IconifyIcon color={saved ? BLUE : INK} name={saved ? 'lucide:bookmark-check' : 'lucide:bookmark'} size={17} />
             </Pressable>
           </View>
