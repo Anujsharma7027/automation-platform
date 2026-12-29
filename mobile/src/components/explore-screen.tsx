@@ -68,7 +68,7 @@ const tintFor = (sectionKey: string, id: string | undefined, index: number) => {
   return TINTS[(slot - 1 + sectionKey.length) % TINTS.length];
 };
 
-const ALL = SECTIONS.map((section) => ({ ...section, templates: section.templates.map((card, i) => ({ ...card, tint: tintFor(section.key, card.id, i) })) }));
+export const ALL = SECTIONS.map((section) => ({ ...section, templates: section.templates.map((card, i) => ({ ...card, tint: tintFor(section.key, card.id, i) })) }));
 
 export function ExploreScreen() {
   const insets = useSafeAreaInsets();
@@ -126,7 +126,6 @@ export function ExploreScreen() {
       .filter(({ card, section }) => `${card.title} ${card.description} ${section}`.toLowerCase().includes(needle) && !seen.has(card.id) && seen.add(card.id));
   }, [needle]);
   const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
-  const start = (title: string) => setNotice(`Starting “${title}”`);
 
   return (
     <View onTouchStart={blurInputs} style={styles.screen}>
@@ -154,7 +153,7 @@ export function ExploreScreen() {
               <Text style={styles.sectionTitle}>{results.length ? `${results.length} results` : 'Results'}</Text>
             </View>
             {results.length ? <View style={styles.results}>
-              {results.map(({ card }) => <TemplateCard card={card} key={card.id} onStart={start} width={Math.min(contentWidth, 520)} />)}
+              {results.map(({ card }) => <TemplateCard card={card} key={card.id} width={Math.min(contentWidth, 520)} />)}
             </View> : <View style={styles.empty}>
               <View style={styles.emptyIcon}><IconifyIcon color={INK} name="lucide:search-x" size={22} /></View>
               <Text style={styles.emptyTitle}>No templates found</Text>
@@ -174,7 +173,7 @@ export function ExploreScreen() {
               </View>
               <ScrollView contentContainerStyle={[styles.track, { paddingHorizontal: gutter + Math.max(0, (width - 1244) / 2) }]} decelerationRate="fast" horizontal
                 showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 14}>
-                {section.templates.map((card) => <TemplateCard card={card} dark={section.key === 'featured' && card.id === 'f1'} key={card.id} onStart={start} width={cardWidth} />)}
+                {section.templates.map((card) => <TemplateCard card={card} dark={section.key === 'featured' && card.id === 'f1'} key={card.id} width={cardWidth} />)}
               </ScrollView>
             </View>)}
           </>}

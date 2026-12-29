@@ -24,11 +24,11 @@ const NATIVE = Platform.OS !== 'web';
 type IconName = `${string}:${string}`;
 
 
-const TEMPLATES: Template[] = [
+export const TEMPLATES: Template[] = [
     { id: 'social', title: 'Post a message with a new tweet from a watched Twitter account in Discord', description: 'Share every new post from accounts you follow with your community, formatted and on time.', icons: ['simple-icons:x', 'logos:discord-icon'], tint: '#EEF0FB', used: '1066' },
     { id: 'research', title: 'Find YouTube videos by keywords, summarize with ChatGPT, and email the results', description: 'Discover relevant YouTube videos using keyword search, get concise summaries with ChatGPT, and receive them by email.', icons: ['logos:youtube-icon', 'logos:google-ads', 'logos:google-gmail', 'logos:openai-icon', 'thesvg-color:google-sheets-2026'], tint: '#F8E9EC', used: '5092' },
     { id: 'transcribe', title: 'Transcribe audio files from Google Drive using OpenAI Whisper', description: 'Transcribe audio stored on Google Drive, save it to a Google Doc and instantly share it.', icons: ['thesvg-color:google-drive-2026', 'logos:openai-icon', 'logos:google-gmail'], tint: '#E9EEEA', used: '2117' },
-    { id: 'support', title: 'Turn new support messages into organized Linear tasks', description: 'Classify incoming Slack requests with AI, create a Linear issue, and log every update to Notion automatically.', icons: ['logos:slack-icon', 'logos:linear-icon', 'logos:notion-icon'], tint: '#F3F0E8', used: '3841' },
+    { id: 'support', title: 'Route support messages with AI to Linear, Notion, or your tracker', description: 'AI sorts every Slack request: urgent ones become Linear issues and alert on-call, ideas go to Notion, the rest is logged.', icons: ['logos:slack-icon', 'logos:openai-icon', 'logos:linear-icon', 'logos:google-gmail', 'logos:notion-icon', 'thesvg-color:google-sheets-2026'], tint: '#F3F0E8', used: '3841' },
 ];
 
 function editedAgo(iso: string) {
@@ -187,7 +187,7 @@ export function Dashboard() {
                     </View>
                     <ScrollView contentContainerStyle={[styles.track, { paddingHorizontal: 16 + Math.max(0, (width - 1244) / 2) }]} decelerationRate="fast" horizontal
                         showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 14}>
-                        {TEMPLATES.map((card) => <TemplateCard card={card} dark={card.id === 'research'} key={card.id} onStart={(title) => setNotice(`Starting “${title.length > 28 ? `${title.slice(0, 28)}…` : title}”`)} width={cardWidth} />)}
+                        {TEMPLATES.map((card) => <TemplateCard card={card} dark={card.id === 'research'} key={card.id} width={cardWidth} />)}
                     </ScrollView>
 
                     <View style={styles.content}>
