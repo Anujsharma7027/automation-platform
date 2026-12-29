@@ -251,7 +251,7 @@ export class WorkflowEngine {
         { $set: { 'executionClaim.fence': { $add: [{ $ifNull: ['$executionClaim.fence', 0] }, 1] } } },
         { $set: { 'executionClaim.owner': ownerToken, 'executionClaim.until': claimExpiry } },
       ],
-      { returnDocument: 'after' },
+      { returnDocument: 'after', updatePipeline: true },
     ).exec();
     return result ?? null;
   }
@@ -806,7 +806,7 @@ export class WorkflowEngine {
     try {
       const stuck = await this.runs.find({ status: 'queued', createdAt: { $lt: new Date(now - STUCK_RUN_MS) } })
         .select('_id').limit(MAX_RECOVERY_BATCH).lean().exec();
-      await Promise.all(stuck.map((run) => this.enqueue(String(run._id))));
+      await Promise.all(stuck.map((run) => this.enqueue(String(run._id), true)));
     } catch (error) {
       // Recovery failure must not turn a healthy provider poll into a workflow failure.
       this.nextRecoverySweepAt = Math.min(this.nextRecoverySweepAt, Date.now() + 15_000);
@@ -926,9 +926,20 @@ export class WorkflowEngine {
     return updated;
   }
 
-  private async enqueue(runId: string) {
+  private async enqueue(runId: string, retryFinished = false) {
     // Deterministic job id: BullMQ ignores duplicates while the job exists.
-    await this.runQueue.add('run', { runId }, { jobId: `run-${runId}` });
+    const jobId = `run-${runId}`;
+    if (retryFinished) {
+      const existing = await this.runQueue.getJob(jobId);
+      if (existing) {
+        const state = await existing.getState();
+        if (state === 'failed' || state === 'completed') {
+          await existing.retry(state, { resetAttemptsMade: true });
+        }
+        return;
+      }
+    }
+    await this.runQueue.add('run', { runId }, { jobId });
   }
 
   /**

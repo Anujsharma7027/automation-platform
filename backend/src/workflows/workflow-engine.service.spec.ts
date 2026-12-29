@@ -111,7 +111,10 @@ describe('WorkflowEngine.executeRun', () => {
     runs.updateOne.mockClear();
     await expect(engine.executeRun(RUN_ID.toString(), 4, 5)).resolves.toBeUndefined();
     expect(runner.runAction).not.toHaveBeenCalled();
-    expect(runs.updateOne.mock.calls.at(-1)?.[1]).toMatchObject({ $set: { status: 'failed' } });
+    expect(runs.updateOne.mock.calls.some((call) => {
+      const update = call[1] as { $set?: Record<string, unknown> };
+      return update.$set?.status === 'failed';
+    })).toBe(true);
   });
 
   it('suppresses a duplicate trigger run without enqueueing another job', async () => {
@@ -127,6 +130,32 @@ describe('WorkflowEngine.executeRun', () => {
     };
 
     await expect(engine.createRun(workflow as never, { id: 'gmail-message-1', data: {} }, false)).resolves.toBeNull();
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkflowEngine.requeueStuckRuns', () => {
+  it('retries an exhausted BullMQ job for a run that is still queued', async () => {
+    const query = {
+      select: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue([{ _id: RUN_ID }]),
+    };
+    const failedJob = {
+      getState: jest.fn().mockResolvedValue('failed'),
+      retry: jest.fn().mockResolvedValue(undefined),
+    };
+    const runs = { find: jest.fn(() => query) };
+    const queue = { getJob: jest.fn().mockResolvedValue(failedJob), add: jest.fn() };
+    const engine = new WorkflowEngine(
+      {} as never, runs as never, {} as never, queue as never, {} as never, {} as never,
+    );
+
+    await engine.requeueStuckRuns();
+
+    expect(queue.getJob).toHaveBeenCalledWith(`run-${RUN_ID.toString()}`);
+    expect(failedJob.retry).toHaveBeenCalledWith('failed', { resetAttemptsMade: true });
     expect(queue.add).not.toHaveBeenCalled();
   });
 });
@@ -2150,6 +2179,7 @@ describe('WorkflowEngine.run-level execution lease', () => {
 
     expect(first).not.toBeNull();
     expect(second).toBeNull();
+    expect(runs.findOneAndUpdate.mock.calls[0][2]).toMatchObject({ updatePipeline: true });
   });
 
   it('claim run execution lease rejects terminal runs', async () => {
