@@ -44,7 +44,7 @@ export function NotificationsScreen() {
             const list = notices.filter((n) => n.group === g);
             return list.length ? <View key={g}>
               <Text accessibilityRole="header" style={styles.group}>{g}</Text>
-              {list.map((n) => <Row key={n.id} notice={n} onAction={() => open(n)} onPress={() => markRead(n.id)} />)}
+              {list.map((n) => <Row key={n.id} notice={n} onPress={() => open(n)} />)}
             </View> : null;
           })}
           {notices.length ? null : <EmptyState icon="lucide:bell" text="Workflow results, team updates and alerts will show up here." title="You’re all caught up" />}
@@ -87,7 +87,7 @@ function Rich({ text, bold = [] }: { text: string; bold?: string[] }) {
   return <>{text.split(re).map((part, i) => (bold.includes(part) ? <Text key={i} style={styles.strong}>{part}</Text> : part))}</>;
 }
 
-function Row({ notice: n, onPress, onAction }: { notice: Notice; onPress: () => void; onAction: () => void }) {
+function Row({ notice: n, onPress }: { notice: Notice; onPress: () => void }) {
   const tone = TONES[n.tone];
   return <Pressable accessibilityLabel={`${n.read ? '' : 'Unread, '}${n.title}. ${n.body}`} accessibilityRole="button" onPress={onPress}
     style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
@@ -96,12 +96,7 @@ function Row({ notice: n, onPress, onAction }: { notice: Notice; onPress: () => 
       {n.read ? null : <View style={styles.dot} />}
     </View>
     <View style={styles.copy}>
-      <View style={styles.titleRow}>
-        <Text numberOfLines={1} style={[styles.rowTitle, n.read && styles.rowTitleRead]}>{n.title}</Text>
-        {n.action ? <Pressable accessibilityRole="link" hitSlop={10} onPress={onAction} style={({ pressed }) => pressed && hs.pressed}>
-          <Text style={styles.action}>{n.action.label}</Text>
-        </Pressable> : null}
-      </View>
+      <Text numberOfLines={2} style={[styles.rowTitle, n.read && styles.rowTitleRead]}>{n.title}</Text>
       <Text style={styles.body}><Rich bold={n.bold} text={n.body} /></Text>
       <Text style={styles.time}>{n.time}</Text>
     </View>
@@ -120,10 +115,8 @@ const styles = StyleSheet.create({
   icon: { alignItems: 'center', borderRadius: 21, height: 42, justifyContent: 'center', width: 42 },
   dot: { backgroundColor: ACCENT, borderColor: '#FFFFFF', borderRadius: 6, borderWidth: 2, height: 12, position: 'absolute', right: -1, top: -1, width: 12 },
   copy: { flex: 1, minWidth: 0 },
-  titleRow: { alignItems: 'center', flexDirection: 'row', gap: 12, justifyContent: 'space-between' },
   rowTitle: { ...t, flexShrink: 1, fontSize: 15.5, fontWeight: '600', letterSpacing: -0.25, lineHeight: 20 },
   rowTitleRead: { color: '#3A3A3F', fontWeight: '500' },
-  action: { ...t, fontSize: 13.5, fontWeight: '700', letterSpacing: -0.2 },
   body: { ...t, color: '#7A7A80', fontSize: 13.5, lineHeight: 19.5, marginTop: 3 },
   strong: { color: '#3A3A3F', fontWeight: '600' },
   time: { ...t, color: '#A0A0A5', fontSize: 12, marginTop: 6 },
