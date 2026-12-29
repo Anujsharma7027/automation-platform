@@ -139,9 +139,6 @@ export function TeamActivityScreen() {
   const header = <View>
     <View style={hs.header}>
       <Animated.View style={[styles.titleRow, { opacity: bigFade }]}>
-        <Pressable accessibilityLabel="Back" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.backPressed]}>
-          <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
-        </Pressable>
         <Text accessibilityRole="header" numberOfLines={1} style={[hs.title, { flexShrink: 1 }]}>Team activity</Text>
       </Animated.View>
     </View>
@@ -191,9 +188,6 @@ export function TeamActivityScreen() {
         </Animated.View>
         <View pointerEvents="box-none" style={[hs.content, hs.header, { marginTop: topPad }]}>
           <Animated.View pointerEvents="box-none" style={[styles.barTitleWrap, { opacity: barFade, transform: [{ translateY: barTitleY }] }]}>
-            <Pressable accessibilityLabel="Back" hitSlop={8} onPress={back} style={({ pressed }) => [styles.barBack, pressed && styles.backPressed]}>
-              <IconifyIcon color={INK} name="lucide:arrow-left" size={17} />
-            </Pressable>
             <View pointerEvents="none" style={{ flex: 1 }}>
               <Text numberOfLines={1} style={hs.barTitle}>Team activity</Text>
               <Text numberOfLines={1} style={hs.barSub}>{team.name}</Text>
@@ -326,9 +320,6 @@ function ActivityFilterSheet({ value, onApply, onClose }: { value: Filters; onAp
 const t = { color: INK, fontFamily: Fonts.sans } as const;
 const styles = StyleSheet.create({
   titleRow: { alignItems: 'center', flex: 1, flexDirection: 'row', marginRight: 90 },
-  back: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 10, paddingRight: 1, width: 34 },
-  barBack: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 6, paddingRight: 1, width: 34 },
-  backPressed: { backgroundColor: '#F5F5F5' },
   barTitleWrap: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 4, marginRight: 12 },
   kindBadge: { alignItems: 'center', borderColor: '#F5F5F5', borderRadius: 10, borderWidth: 2, bottom: -2, height: 20, justifyContent: 'center', position: 'absolute', right: -3, width: 20 },
   verb: { color: '#5E5E63', fontWeight: '400' },

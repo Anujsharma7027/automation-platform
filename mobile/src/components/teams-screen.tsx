@@ -65,7 +65,6 @@ export function TeamsScreen() {
   const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
   const q = search.trim().toLowerCase();
   const shown = useMemo(() => teams.filter((t) => !q || `${t.name} ${t.purpose} ${t.role}`.toLowerCase().includes(q)), [teams, q]);
-  const back = () => (router.canGoBack() ? router.back() : router.replace('/dashboard'));
   const notify = (message: string) => { setToast(message); setTimeout(() => setToast(null), 2200); };
   const anchorFor = (x: number, y: number, w: number, h: number): Anchor => {
     const right = Math.max(16, screenW - (x + w));
@@ -92,9 +91,6 @@ export function TeamsScreen() {
           <View style={styles.content}>
             <View style={styles.header}>
               <Animated.View style={[styles.titleRow, { opacity: bigFade }]}>
-                <Pressable accessibilityLabel="Back" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.backPressed]}>
-                  <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
-                </Pressable>
                 <Text accessibilityRole="header" style={styles.title}>Teams</Text>
               </Animated.View>
             </View>
@@ -137,7 +133,6 @@ export function TeamsScreen() {
         </Animated.View>
         <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
           <Animated.View pointerEvents="box-none" style={[styles.barTitleWrap, { opacity: barFade, transform: [{ translateY: barTitleY }] }]}>
-            <Pressable accessibilityLabel="Back" hitSlop={8} onPress={back} style={({ pressed }) => [styles.barBack, pressed && styles.backPressed]}><IconifyIcon color={INK} name="lucide:arrow-left" size={17} /></Pressable>
             <Text pointerEvents="none" style={[styles.barTitle, { flex: 1 }]}>Teams</Text>
           </Animated.View>
           <View style={styles.headerActions}>
@@ -226,12 +221,9 @@ const styles = StyleSheet.create({
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   titleRow: { alignItems: 'center', flex: 1, flexDirection: 'row', marginRight: 100 },
-  back: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 10, paddingRight: 1, width: 34 },
-  backPressed: { backgroundColor: SURFACE },
   title: { ...t, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
   topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
   barTitleWrap: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 4, marginRight: 12 },
-  barBack: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 6, paddingRight: 1, width: 34 },
   barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
