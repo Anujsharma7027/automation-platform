@@ -14,6 +14,7 @@ import { Anchor, ContextMenu, MenuItem, Zap, ZapCard } from '@/components/folder
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Template, TemplateCard } from '@/components/template-card';
 import { Fonts } from '@/constants/theme';
+import { useUnreadCount } from '@/components/notifications-store';
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -94,6 +95,7 @@ function toZap(workflow: Workflow): Zap {
 
 export function Dashboard() {
     const { user } = useAuth();
+    const unread = useUnreadCount();
     const [avatarFailed, setAvatarFailed] = useState(false);
     const insets = useSafeAreaInsets();
     const blurTarget = useRef<ComponentRef<typeof View>>(null);
@@ -225,9 +227,10 @@ export function Dashboard() {
                 <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
                     <Image accessibilityLabel="Taskvyn" contentFit="contain" source={require('@/assets/taskvyn.icon/black.svg')} style={styles.logo} />
                     <View style={styles.headerActions}>
-                        <Pressable accessibilityLabel="Notifications" accessibilityRole="button" onPress={() => setNotice('No new notifications')}
+                        <Pressable accessibilityLabel={unread ? `Notifications, ${unread} unread` : 'Notifications'} accessibilityRole="button" onPress={() => router.push('/notifications')}
                             style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
                             <IconifyIcon color={INK} name="lucide:bell" size={17} />
+                            {unread ? <View pointerEvents="none" style={styles.bellBadge}><Text style={styles.bellBadgeText}>{unread > 9 ? '9+' : unread}</Text></View> : null}
                         </Pressable>
                         <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')} style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}>
                             {user?.avatarUrl && !avatarFailed
@@ -255,6 +258,8 @@ const styles = StyleSheet.create({
     header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
     logo: { height: 32, width: 32 },
     headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
+    bellBadge: { alignItems: 'center', backgroundColor: '#2F6BEA', borderColor: '#FFFFFF', borderRadius: 10, borderWidth: 2, height: 20, justifyContent: 'center', minWidth: 20, paddingHorizontal: 4, position: 'absolute', right: -7, top: -6 },
+    bellBadgeText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 10.5, fontVariant: ['tabular-nums'], fontWeight: '700', lineHeight: 13 },
     circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
     avatar: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
     avatarFallback: { alignItems: 'center', backgroundColor: '#1D1D1F', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
