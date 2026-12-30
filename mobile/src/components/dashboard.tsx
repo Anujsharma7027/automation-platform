@@ -10,7 +10,8 @@ import { useAuth } from '@/auth/auth-context';
 import { Workflow, workflowsApi } from '@/auth/auth-api';
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { AiPrompt } from '@/components/explore-screen';
-import { Anchor, ContextMenu, MenuItem, WorkflowRow, WorkflowCard } from '@/components/folder-screen';
+import { Anchor, ContextMenu, MenuItem } from '@/components/folder-screen';
+import { workflowListItem, WorkflowListRow, type WorkflowRowData } from '@/components/workflow-list-row';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { useToast } from '@/components/toast';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,7 +19,7 @@ import { queryKeys } from '@/auth/query-client';
 import { Template, TemplateCard } from '@/components/template-card';
 import { Fonts } from '@/constants/theme';
 import { useUnreadCount } from '@/components/notifications-store';
-import { workflowAppIcons, workflowSummary } from '@/auth/workflow-app-icons';
+import { workflowAppIcons } from '@/auth/workflow-app-icons';
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -67,12 +68,6 @@ function TeamsArt({ width }: { width: number }) {
     );
 }
 
-/** Maps saved workflows onto the folder screen's card model. */
-function toWorkflowRow(workflow: Workflow): WorkflowRow {
-    return { id: workflow.id, name: workflow.name, folderId: workflow.folderId, icons: topApps(workflow), owner: 'You', ...workflowSummary(workflow) };
-}
-
-
 export function Dashboard() {
     const { user } = useAuth();
     const toast = useToast();
@@ -100,8 +95,8 @@ export function Dashboard() {
     const workflowQuery = useQuery({ queryKey: workflowQueryKey, queryFn: () => workflowsApi.list(), enabled: Boolean(user?.id) });
     useEffect(() => { if (workflowQuery.error) toast.error('Could not load workflows'); }, [workflowQuery.error, toast]);
     const workflows = workflowQuery.data ?? [];
-    const drafts = workflows.filter((workflow) => workflow.status !== 'active').map(toWorkflowRow);
-    const live = workflows.filter((workflow) => workflow.status === 'active').map(toWorkflowRow);
+    const drafts = workflows.filter((workflow) => workflow.status !== 'active').map((workflow) => workflowListItem(workflow));
+    const live = workflows.filter((workflow) => workflow.status === 'active').map((workflow) => workflowListItem(workflow));
     useFocusEffect(useCallback(() => {
         void queryClient.refetchQueries({ queryKey: workflowQueryKey, stale: true });
     }, [queryClient, workflowQueryKey]));
@@ -111,12 +106,12 @@ export function Dashboard() {
         if (!aiRef.current?.isFocused()) return;
         aiRef.current.blur(); Keyboard.dismiss();
     };
-    const open = (workflow: WorkflowRow) => router.push({ pathname: '/canvas', params: { workflowId: workflow.id } });
-    const openMenu = (workflow: WorkflowRow, x: number, y: number, w: number, h: number) => setMenu({
+    const open = (workflow: WorkflowRowData) => router.push({ pathname: '/canvas', params: { workflowId: workflow.id } });
+    const openMenu = (workflow: WorkflowRowData, x: number, y: number, w: number, h: number) => setMenu({
         anchor: y + h + 160 > window.height ? { bottom: window.height - y + 6, right: Math.max(16, width - (x + w)) } : { top: y + h + 6, right: Math.max(16, width - (x + w)) },
         items: [
             { label: 'Open', icon: 'lucide:square-pen', onPress: () => open(workflow) },
-            { label: 'View history', icon: 'lucide:history', onPress: () => router.push('/history') },
+            { label: 'View history', icon: 'lucide:history', onPress: () => router.push({ pathname: '/history', params: { workflowId: workflow.id } }) },
             { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => Alert.alert('Delete workflow?', `“${workflow.name}” and its run history will be removed. This can’t be undone.`, [
                 { text: 'Cancel', style: 'cancel' },
                 { text: 'Delete', style: 'destructive', onPress: () => {
@@ -133,8 +128,8 @@ export function Dashboard() {
             ]) },
         ],
     });
-    const list = (items: WorkflowRow[], empty: { icon: IconName; title: string; text: string }) => items.length
-        ? <View style={styles.list}>{items.slice(0, 4).map((workflow) => <WorkflowCard key={workflow.id} onLongPress={() => undefined}
+    const list = (items: WorkflowRowData[], empty: { icon: IconName; title: string; text: string }) => items.length
+        ? <View style={styles.list}>{items.slice(0, 4).map((workflow) => <WorkflowListRow key={workflow.id} onLongPress={() => undefined}
             onMore={(x, y, w, h) => openMenu(workflow, x, y, w, h)} onPress={() => open(workflow)} selected={false} selecting={false} workflow={workflow} />)}</View>
         : <View style={styles.empty}>
             <View style={styles.emptyIcon}><IconifyIcon color={INK} name={empty.icon} size={20} /></View>

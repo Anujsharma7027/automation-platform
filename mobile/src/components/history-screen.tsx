@@ -6,7 +6,7 @@ import {
 } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -140,6 +140,8 @@ export function HistoryScreen() {
   const apps = useAppCatalog();
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const routeParams = useLocalSearchParams<{ workflowId?: string | string[] }>();
+  const routeWorkflowId = Array.isArray(routeParams.workflowId) ? routeParams.workflowId[0] : routeParams.workflowId;
   const [avatarFailed, setAvatarFailed] = useState(false);
   const blurTarget = useRef<View>(null);
   const topPad = Math.max(insets.top, 16);
@@ -149,7 +151,8 @@ export function HistoryScreen() {
   const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
   const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
   const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [filters, setFilters] = useState<Filters>(() => routeWorkflowId ? { ...NO_FILTERS, workflowIds: [routeWorkflowId] } : NO_FILTERS);
+  const lastRouteWorkflowId = useRef(routeWorkflowId);
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<TextInput>(null);
@@ -166,6 +169,12 @@ export function HistoryScreen() {
     searchRef.current?.blur(); Keyboard.dismiss(); setSearchFocused(false);
   };
   const [debounced, setDebounced] = useState('');
+  useEffect(() => {
+    if (lastRouteWorkflowId.current === routeWorkflowId) return;
+    lastRouteWorkflowId.current = routeWorkflowId;
+    setFilters({ ...NO_FILTERS, workflowIds: routeWorkflowId ? [routeWorkflowId] : [] });
+    setSearch('');
+  }, [routeWorkflowId]);
   const [page, setPage] = useState<HistoryPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
