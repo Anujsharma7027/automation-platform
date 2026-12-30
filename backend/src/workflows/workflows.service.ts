@@ -44,18 +44,32 @@ export class WorkflowsService {
   async listFolder(userId: string, folderId: string, before?: string, requestedLimit = 30) {
     const validFolderId = await this.validateFolder(userId, folderId);
     const limit = Math.min(Math.max(Math.trunc(requestedLimit) || 30, 1), 50);
-    const filter: Record<string, unknown> = { userId: new Types.ObjectId(userId), folderId: validFolderId };
+    const match: Record<string, unknown> = { userId: new Types.ObjectId(userId), folderId: validFolderId };
     if (before) {
       const [dateRaw, idRaw] = before.split('~');
       const date = new Date(dateRaw);
       if (!dateRaw || Number.isNaN(date.getTime()) || !isValidObjectId(idRaw)) throw new BadRequestException('Invalid workflow page cursor');
-      filter.$or = [{ updatedAt: { $lt: date } }, { updatedAt: date, _id: { $lt: new Types.ObjectId(idRaw) } }];
+      match.$or = [{ updatedAt: { $lt: date } }, { updatedAt: date, _id: { $lt: new Types.ObjectId(idRaw) } }];
     }
-    const rows = await this.workflows.find(filter).sort({ updatedAt: -1, _id: -1 }).limit(limit + 1).lean().exec();
+    const rows = await this.workflows.aggregate([
+      { $match: match },
+      { $sort: { updatedAt: -1, _id: -1 } },
+      { $limit: limit + 1 },
+      { $project: {
+        _id: 1, name: 1, folderId: 1, status: 1, statusReason: 1, lastRunAt: 1, pollIntervalSeconds: 1, createdAt: 1, updatedAt: 1,
+        canvas: { $cond: [
+          { $isArray: '$canvas.nodes' },
+          { nodes: { $map: { input: '$canvas.nodes', as: 'node', in: { key: '$$node.key', parent: '$$node.parent', icon: '$$node.icon' } } } },
+          null,
+        ] },
+        trigger: { $cond: [{ $ifNull: ['$trigger.app', false] }, { app: '$trigger.app' }, null] },
+        steps: { $map: { input: { $ifNull: ['$steps', []] }, as: 'step', in: { app: '$$step.app' } } },
+      } },
+    ]).exec();
     const page = rows.slice(0, limit);
     const last = page.at(-1);
     return {
-      workflows: page.map((item) => present(item as unknown as Workflow & { _id: Types.ObjectId })),
+      workflows: page.map(({ _id, ...item }) => ({ ...item, id: String(_id) })),
       nextCursor: rows.length > limit && last ? `${last.updatedAt.toISOString()}~${String(last._id)}` : null,
     };
   }

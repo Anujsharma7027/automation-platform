@@ -26,6 +26,7 @@ import Svg, { Circle, Defs, LinearGradient, Path, Pattern, Rect, Stop } from 're
 import { AiChatDrawer } from '@/components/ai-chat-drawer';
 import { AiMark } from '@/components/ai-mark';
 import { IconifyIcon } from '@/components/iconify-icon';
+import { PickerDrawer, type PickOption } from '@/components/folder-screen';
 import { ApiError, Workflow, foldersApi, workflowsApi, WorkflowStepConfig } from '@/auth/auth-api';
 import { MappingSource, StepConfigDrawer, StepDraft } from '@/components/automation/step-config-drawer';
 import { useStepIssues } from '@/components/automation/step-status';
@@ -548,6 +549,9 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
   const [selected, setSelected] = useState<string | null>(null);
   const header = useHeaderMetrics();
   const [target, setTarget] = useState<DrawerTarget | null>(null);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [folderPickerOptions, setFolderPickerOptions] = useState<PickOption[]>([]);
+  const [folderPickerHandler, setFolderPickerHandler] = useState<((folderId?: string) => void) | null>(null);
   const [configApp, setConfigApp] = useState<AppDef | null>(null);
   const [configKey, setConfigKey] = useState<string | null>(null);
   const [editingConfigNode, setEditingConfigNode] = useState<string | null>(null);
@@ -1146,13 +1150,28 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
 
   const canvasState = () => ({ nodes: nodes as unknown[], steps: stepDrafts as Record<string, unknown> });
   const workflowName = () => (name.trim() || 'Untitled1').slice(0, 120);
-  const chooseFolder = async (): Promise<string | null | undefined> => {
-    const folders = await foldersApi.list();
-    return new Promise((resolve) => Alert.alert('Save workflow to', 'Choose a folder for this workflow.', [
-      ...folders.map((folder) => ({ text: folder.name, onPress: () => resolve(folder.id) })),
-      { text: 'Unorganized', onPress: () => resolve(null) },
-      { text: 'Cancel', style: 'cancel', onPress: () => resolve(undefined) },
-    ], { cancelable: true, onDismiss: () => resolve(undefined) }));
+  const chooseFolder = async (): Promise<string | undefined> => {
+    const folders = await queryClient.ensureQueryData({
+      queryKey: queryKeys.folders(user?.id),
+      queryFn: () => foldersApi.list(),
+    });
+    if (!folders.length) {
+      showNotice('Create a folder before saving a workflow.', true);
+      return undefined;
+    }
+    setFolderPickerOptions(folders.map((folder) => ({ key: folder.id, label: folder.name, icon: 'lucide:folder' })));
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (folderId?: string) => {
+        if (settled) return;
+        settled = true;
+        setFolderPickerOpen(false);
+        setFolderPickerHandler(null);
+        resolve(folderId);
+      };
+      setFolderPickerOpen(true);
+      setFolderPickerHandler(() => finish);
+    });
   };
 
   /** The runnable definition, or null while any step on the main path is unfinished. */
@@ -1719,6 +1738,8 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
         {target ? (
           <Drawer anim={drawerAnim} onClose={closeDrawer} onPick={pick} title={drawerTitle} />
         ) : null}
+        {folderPickerOpen ? <PickerDrawer action="Save" onClose={() => folderPickerHandler?.()} onConfirm={(folderId) => folderPickerHandler?.(folderId)}
+          options={folderPickerOptions} subtitle="Choose a folder for this workflow." title="Save workflow to" /> : null}
         {configApp && configKey ? (() => {
           const node = nodes.find((n) => n.key === configKey);
           const index = path.nodes.findIndex((n) => n.key === configKey);

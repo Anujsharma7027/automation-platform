@@ -225,6 +225,10 @@ export type Workflow = {
   createdAt: string; updatedAt: string;
   triggerState: { initialized: boolean; lastPolledAt: string | null; lastError: string | null; consecutiveFailures: number };
 };
+export type WorkflowListItem = Pick<Workflow, 'id' | 'name' | 'folderId' | 'status' | 'statusReason' | 'lastRunAt' | 'pollIntervalSeconds' | 'canvas' | 'createdAt' | 'updatedAt'> & {
+  trigger: Pick<WorkflowStepConfig, 'app'> | null;
+  steps: Pick<WorkflowStepConfig, 'app'>[];
+};
 export type RunStepRecord = {
   stepId: string; app: string; operation: string; status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'blocked'; attempts?: number;
   input?: Record<string, unknown>; output?: Record<string, unknown>; error?: string; startedAt?: string; finishedAt?: string;
@@ -244,7 +248,7 @@ type WorkflowBody = {
 };
 
 export type FolderRecord = { id: string; name: string; teamId: string | null; workflowCount: number; previewIcons?: `${string}:${string}`[] };
-export type FolderWorkflowPage = { workflows: Workflow[]; nextCursor: string | null };
+export type FolderWorkflowPage = { workflows: WorkflowListItem[]; nextCursor: string | null };
 export const foldersApi = {
   list: () => api<FolderRecord[]>('/folders', {}, true),
   create: (name: string) => api<FolderRecord>('/folders', { method: 'POST', body: JSON.stringify({ name }) }, true),

@@ -1,4 +1,4 @@
-import type { Workflow } from './auth-api';
+import type { Workflow, WorkflowListItem } from './auth-api';
 
 export type WorkflowIcon = `${string}:${string}`;
 export type WorkflowSummary = { status: 'live' | 'draft' | 'stopped' | 'error'; meta: string; runs?: string };
@@ -13,7 +13,7 @@ function editedAgo(iso: string) {
   return days === 1 ? 'Edited yesterday' : `Edited ${days} days ago`;
 }
 
-export function workflowSummary(workflow: Workflow): WorkflowSummary {
+export function workflowSummary(workflow: Pick<Workflow, 'status' | 'lastRunAt' | 'pollIntervalSeconds' | 'updatedAt'>): WorkflowSummary {
   if (workflow.status === 'active') return { status: 'live', meta: workflow.lastRunAt ? editedAgo(workflow.lastRunAt).replace('Edited', 'Ran') : 'Waiting for events', runs: `every ${Math.round(workflow.pollIntervalSeconds / 60)} min` };
   if (workflow.status === 'paused') return { status: 'stopped', meta: `Stopped · ${editedAgo(workflow.updatedAt)}` };
   if (workflow.status === 'error') return { status: 'error', meta: 'Turned off · needs attention' };
@@ -30,7 +30,7 @@ const APP_ICONS: Record<string, WorkflowIcon> = {
 };
 
 /** Matches dashboard icon order: first two distinct apps along the saved flow. */
-export function workflowAppIcons(workflow: Workflow): WorkflowIcon[] {
+export function workflowAppIcons(workflow: Pick<Workflow, 'canvas' | 'trigger' | 'steps'> | Pick<WorkflowListItem, 'canvas' | 'trigger' | 'steps'>): WorkflowIcon[] {
   const nodes = (workflow.canvas?.nodes ?? []) as { key?: string; parent?: string | null; icon?: WorkflowIcon }[];
   const ordered: typeof nodes = [];
   const queue = nodes.filter((node) => !node.parent);

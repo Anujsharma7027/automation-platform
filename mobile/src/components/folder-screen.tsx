@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, BackHandler, Easing, Keyboard, KeyboardAvoidingView, Modal, NativeScrollEvent, NativeSyntheticEvent, PanResponder, Platform, Pressable, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Animated, BackHandler, Easing, Keyboard, KeyboardAvoidingView, Modal, NativeScrollEvent, NativeSyntheticEvent, PanResponder, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { Image } from 'expo-image';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -9,7 +9,7 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useAuth } from '@/auth/auth-context';
 import { useToast } from '@/components/toast';
 import { InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { foldersApi, workflowsApi, type FolderRecord, type FolderWorkflowPage, type Workflow } from '@/auth/auth-api';
+import { foldersApi, workflowsApi, type FolderRecord, type FolderWorkflowPage, type Workflow, type WorkflowListItem } from '@/auth/auth-api';
 import { workflowAppIcons, workflowSummary } from '@/auth/workflow-app-icons';
 import { queryKeys } from '@/auth/query-client';
 import { IconifyIcon } from '@/components/iconify-icon';
@@ -30,7 +30,7 @@ const APP_NAMES: Record<string, string> = {
   'logos:google-gmail': 'Gmail', 'logos:slack-icon': 'Slack', 'logos:discord-icon': 'Discord', 'logos:notion-icon': 'Notion', 'logos:airtable': 'Airtable',
   'logos:google-calendar': 'Calendar', 'thesvg-color:google-drive-2026': 'Drive', 'logos:github-icon': 'GitHub', 'logos:webhooks': 'Webhooks', 'logos:openai-icon': 'ChatGPT',
 };
-const fromWorkflow = (w: Workflow): WorkflowRow => {
+const fromWorkflow = (w: WorkflowListItem): WorkflowRow => {
   const icons = workflowAppIcons(w);
   return { id: w.id, name: w.name, folderId: w.folderId, icons, owner: 'You', ...workflowSummary(w) };
 };
@@ -75,10 +75,9 @@ export function FolderScreen() {
     if (folderQuery.error) toast.error('Could not load folders');
   }, [folderWorkflows.error, folderQuery.error, toast]);
   useFocusEffect(useCallback(() => {
-    void queryClient.refetchQueries({ queryKey: workflowsQueryKey, stale: true });
     void queryClient.refetchQueries({ queryKey: foldersQueryKey, stale: true });
-  }, [queryClient, workflowsQueryKey, foldersQueryKey]));
-  const workflows = (folderWorkflows.data?.pages.flatMap((page) => page.workflows) ?? []).map(fromWorkflow);
+  }, [queryClient, foldersQueryKey]));
+  const workflows = useMemo(() => (folderWorkflows.data?.pages.flatMap((page) => page.workflows) ?? []).map(fromWorkflow), [folderWorkflows.data]);
   const folders: FolderRecord[] = folderQuery.data ?? [];
   const loading = folderWorkflows.isLoading;
   const [filter, setFilter] = useState<Filter>('all');
@@ -197,7 +196,7 @@ export function FolderScreen() {
   const shown = useMemo(() => workflows
     .filter((workflow) => filter === 'all' || workflow.status === filter)
     .filter((workflow) => !q || workflow.name.toLowerCase().includes(q) || workflow.icons.some((appIcon) => (APP_NAMES[appIcon] ?? '').toLowerCase().includes(q))), [workflows, filter, q]);
-  const live = workflows.filter((workflow) => workflow.status === 'live').length;
+  const live = useMemo(() => workflows.filter((workflow) => workflow.status === 'live').length, [workflows]);
   const summary = `${workflows.length} ${workflows.length === 1 ? 'workflow' : 'workflows'} · ${live} live`;
   const allSelected = shown.length > 0 && shown.every((z) => selected.has(z.id));
   const title = selecting ? `${selected.size} selected` : folderName;
@@ -234,10 +233,22 @@ export function FolderScreen() {
   return (
     <View onTouchStart={blurSearch} style={styles.screen}>
       <BlurTargetView ref={blurTarget} style={styles.screen}>
-        <Animated.ScrollView contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24, paddingTop: topPad }}
+        <Animated.FlatList
+          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24, paddingTop: topPad }}
+          data={shown}
+          ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
           keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" onScroll={onScroll} onScrollBeginDrag={blurSearch} scrollEventThrottle={16}
-          showsVerticalScrollIndicator={false}>
-          <View style={styles.content}>
+          keyExtractor={(workflow) => workflow.id}
+          ListEmptyComponent={<View style={styles.content}>{loading ? <View style={styles.empty}><ActivityIndicator color={INK} /></View> : <View style={styles.empty}>
+            <View style={styles.emptyIcon}><IconifyIcon color={INK} name={workflows.length ? 'lucide:search-x' : 'lucide:workflow'} size={22} /></View>
+            <Text style={styles.emptyTitle}>{workflows.length ? 'No workflows match' : 'No workflows yet'}</Text>
+            <Text style={styles.emptyText}>{workflows.length ? 'Try another name, app or filter.' : 'Create your first workflow to automate work in this folder.'}</Text>
+            <Pressable onPress={() => (workflows.length ? (setSearch(''), setFilter('all')) : router.push('/canvas'))} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
+              <Text style={styles.emptyBtnText}>{workflows.length ? 'Clear filters' : 'Create workflow'}</Text>
+            </Pressable>
+          </View>}</View>}
+          ListFooterComponent={() => folderWorkflows.isFetchingNextPage ? <View style={[styles.content, { paddingVertical: 18 }]}><ActivityIndicator color={INK} /></View> : null}
+          ListHeaderComponent={<View style={styles.content}>
             <View style={styles.header}>
               <Animated.View style={[styles.titleRow, { marginRight: selecting ? 132 : 88 }, { opacity: bigFade }]}>
                 <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{title}</Text>
@@ -259,22 +270,12 @@ export function FolderScreen() {
               <Text style={styles.sectionTitle}>{filter === 'all' ? 'Workflows' : FILTERS.find((f) => f.key === filter)?.label}</Text>
               <Text style={styles.sectionMeta}>{shown.length === workflows.length ? summary : `${shown.length} of ${workflows.length}`}</Text>
             </View>
-
-            {shown.length ? <View style={styles.list}>
-              {shown.map((workflow) => <WorkflowCard key={workflow.id} onLongPress={() => { blurSearch(); toggle(workflow.id); }}
-                onMore={(x, y, w, h) => openRowMenu(workflow, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(workflow.id) : router.push({ pathname: '/canvas', params: { workflowId: workflow.id } }))}
-                selected={selected.has(workflow.id)} selecting={selecting} workflow={workflow} />)}
-            </View> : loading ? <View style={styles.empty}><ActivityIndicator color={INK} /></View> : <View style={styles.empty}>
-              <View style={styles.emptyIcon}><IconifyIcon color={INK} name={workflows.length ? 'lucide:search-x' : 'lucide:workflow'} size={22} /></View>
-              <Text style={styles.emptyTitle}>{workflows.length ? 'No workflows match' : 'No workflows yet'}</Text>
-              <Text style={styles.emptyText}>{workflows.length ? 'Try another name, app or filter.' : 'Create your first workflow to automate work in this folder.'}</Text>
-              <Pressable onPress={() => (workflows.length ? (setSearch(''), setFilter('all')) : router.push('/canvas'))} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
-                <Text style={styles.emptyBtnText}>{workflows.length ? 'Clear filters' : 'Create workflow'}</Text>
-              </Pressable>
-            </View>}
-            {folderWorkflows.isFetchingNextPage ? <View style={{ paddingVertical: 18 }}><ActivityIndicator color={INK} /></View> : null}
-          </View>
-        </Animated.ScrollView>
+          </View>}
+          renderItem={({ item: workflow }) => <View style={styles.content}><WorkflowCard onLongPress={() => { blurSearch(); toggle(workflow.id); }}
+            onMore={(x, y, w, h) => openRowMenu(workflow, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(workflow.id) : router.push({ pathname: '/canvas', params: { workflowId: workflow.id } }))}
+            selected={selected.has(workflow.id)} selecting={selecting} workflow={workflow} /></View>}
+          showsVerticalScrollIndicator={false}
+        />
       </BlurTargetView>
 
       {/* Pinned bar like the Workflows page: actions stay put; frosted backdrop and compact title fade in on scroll. */}
@@ -338,8 +339,8 @@ export function FolderScreen() {
         message={`${nameOf(dialog.ids)} and ${dialog.ids.length === 1 ? 'its' : 'their'} run history will be removed. This can’t be undone.`}
         onConfirm={() => { deleteWorkflows.mutate([...dialog.ids]); clear(); }} title={dialog.ids.length === 1 ? 'Delete workflow?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
       {dialog?.kind === 'move' ? <PickerDrawer action="Move" onClose={() => setDialog(null)} subtitle={`Move ${nameOf(dialog.ids)} to another folder.`} title="Move to folder"
-        options={[{ key: '__unorganized', label: 'Unorganized', icon: 'lucide:inbox' as Icon }, ...folders.filter((f) => f.id !== params.id).map((f) => ({ key: f.id, label: f.name, icon: 'lucide:folder' as Icon }))]}
-        onConfirm={(to) => { moveWorkflows.mutate({ ids: [...dialog.ids], folderId: to === '__unorganized' ? null : to }); clear(); }} /> : null}
+        options={folders.filter((f) => f.id !== params.id).map((f) => ({ key: f.id, label: f.name, icon: 'lucide:folder' as Icon }))}
+        onConfirm={(to) => { moveWorkflows.mutate({ ids: [...dialog.ids], folderId: to }); clear(); }} /> : null}
     </View>
   );
 }
@@ -489,10 +490,10 @@ function RenameModal({ initial, onSave, onClose }: { initial: string; onSave: (n
   </Modal>;
 }
 
-type PickOption = { key: string; label: string; hint?: string; icon?: Icon; avatar?: string };
+export type PickOption = { key: string; label: string; hint?: string; icon?: Icon; avatar?: string };
 
 /** Bottom drawer with a drag handle and a single-choice list. */
-function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, onClose }: {
+export function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, onClose }: {
   title: string; subtitle: string; options: PickOption[]; action: string; initial?: string; onConfirm: (key: string) => void; onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -527,7 +528,7 @@ function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, on
         </Pressable>
       </View>
       <Text style={styles.drawerSub}>{subtitle}</Text>
-      <View style={styles.options}>
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={styles.options}>
         {options.map((o) => {
           const on = pick === o.key;
           return <Pressable accessibilityRole="radio" accessibilityState={{ checked: on }} key={o.key} onPress={() => setPick(o.key)}
@@ -541,7 +542,7 @@ function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, on
             <View style={[styles.radio, on && styles.radioOn]}>{on ? <View style={styles.radioDot} /> : null}</View>
           </Pressable>;
         })}
-      </View>
+      </ScrollView>
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready} onPress={() => close(() => onConfirm(pick!))}
         style={({ pressed }) => [styles.drawerBtn, !ready && styles.primaryOff, pressed && styles.pressed]}>
         <Text style={[styles.primaryText, !ready && { color: '#9A9A9F' }]}>{action}</Text>
@@ -651,7 +652,7 @@ const styles = StyleSheet.create({
   drawerClose: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
   drawerSub: { ...t, color: MUTED, fontSize: 14, lineHeight: 20, marginBottom: 12, marginTop: 2 },
   drawerBtn: { alignItems: 'center', backgroundColor: '#25262B', borderRadius: 28, height: 54, justifyContent: 'center', marginTop: 14 },
-  options: { gap: 4 },
+  options: { gap: 4, maxHeight: 360 },
   option: { alignItems: 'center', borderRadius: 18, flexDirection: 'row', gap: 12, paddingHorizontal: 10, paddingVertical: 10 },
   optionOn: { backgroundColor: SURFACE },
   optionPressed: { backgroundColor: '#FAFAFA' },
