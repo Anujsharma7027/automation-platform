@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/toast';
 import {
   Animated,
+  Alert,
   BackHandler,
   Keyboard,
   Easing,
@@ -25,7 +26,7 @@ import Svg, { Circle, Defs, LinearGradient, Path, Pattern, Rect, Stop } from 're
 import { AiChatDrawer } from '@/components/ai-chat-drawer';
 import { AiMark } from '@/components/ai-mark';
 import { IconifyIcon } from '@/components/iconify-icon';
-import { ApiError, Workflow, workflowsApi, WorkflowStepConfig } from '@/auth/auth-api';
+import { ApiError, Workflow, foldersApi, workflowsApi, WorkflowStepConfig } from '@/auth/auth-api';
 import { MappingSource, StepConfigDrawer, StepDraft } from '@/components/automation/step-config-drawer';
 import { useStepIssues } from '@/components/automation/step-status';
 
@@ -1124,6 +1125,14 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
 
   const canvasState = () => ({ nodes: nodes as unknown[], steps: stepDrafts as Record<string, unknown> });
   const workflowName = () => (name.trim() || 'Untitled1').slice(0, 120);
+  const chooseFolder = async (): Promise<string | null | undefined> => {
+    const folders = await foldersApi.list();
+    return new Promise((resolve) => Alert.alert('Save workflow to', 'Choose a folder for this workflow.', [
+      ...folders.map((folder) => ({ text: folder.name, onPress: () => resolve(folder.id) })),
+      { text: 'Unorganized', onPress: () => resolve(null) },
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(undefined) },
+    ], { cancelable: true, onDismiss: () => resolve(undefined) }));
+  };
 
   /** The runnable definition, or null while any step on the main path is unfinished. */
   const definition = (): { trigger: WorkflowStepConfig; steps: WorkflowStepConfig[] } | null => {
@@ -1144,15 +1153,17 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     const snap = snapshot;
     const base = { name: workflowName(), canvas: canvasState() };
     const full = definition();
+    const folderId = workflow ? workflow.folderId : await chooseFolder();
+    if (folderId === undefined) throw new Error('Choose a folder to save this workflow.');
     const send = (body: Parameters<typeof workflowsApi.create>[0]) =>
       workflow ? workflowsApi.update(workflow.id, body) : workflowsApi.create(body);
     let saved: Workflow;
     try {
-      saved = await send({ ...base, ...(full ?? { trigger: null, steps: [] }) });
+      saved = await send({ ...base, folderId, ...(full ?? { trigger: null, steps: [] }) });
     } catch (error) {
       // A definition the server can't accept yet still saves as a layout-only draft.
       if (!full || !(error instanceof ApiError) || error.status !== 400 || workflow?.status === 'active') throw error;
-      saved = await send({ ...base, trigger: null, steps: [] });
+      saved = await send({ ...base, folderId, trigger: null, steps: [] });
     }
     setWorkflow(saved);
     setSavedSnap(snap);
@@ -1226,8 +1237,11 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     };
     const [triggerNode, ...actionNodes] = path.nodes;
     const snap = snapshot;
+    const folderId = workflow ? workflow.folderId : await chooseFolder();
+    if (folderId === undefined) throw new Error('Choose a folder to save this workflow.');
     const body = {
       name: workflowName(),
+      folderId,
       trigger: toConfig(triggerNode),
       steps: actionNodes.map(toConfig),
       canvas: canvasState(),

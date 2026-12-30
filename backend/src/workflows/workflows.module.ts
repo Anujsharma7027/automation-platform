@@ -9,16 +9,20 @@ import { runsWorkers } from './process-role';
 import { ActionExecution, ActionExecutionSchema } from './schemas/action-execution.schema';
 import { WorkflowRun, WorkflowRunSchema } from './schemas/workflow-run.schema';
 import { Workflow, WorkflowSchema } from './schemas/workflow.schema';
+import { Folder, FolderSchema } from './schemas/folder.schema';
 import { TriggerScheduler } from './trigger-scheduler.service';
 import { WorkflowEngine } from './workflow-engine.service';
 import { WorkflowsController } from './workflows.controller';
 import { WorkflowsService } from './workflows.service';
 import { RecoveryScheduler } from './recovery-scheduler.service';
+import { FoldersController } from './folders.controller';
+import { FoldersService } from './folders.service';
 
 @Module({
   imports: [
     MongooseModule.forFeature([
       { name: Workflow.name, schema: WorkflowSchema },
+      { name: Folder.name, schema: FolderSchema },
       { name: WorkflowRun.name, schema: WorkflowRunSchema },
       { name: ActionExecution.name, schema: ActionExecutionSchema },
     ]),
@@ -26,12 +30,13 @@ import { RecoveryScheduler } from './recovery-scheduler.service';
     ConnectionsModule,
     IntegrationsModule,
   ],
-  controllers: [WorkflowsController],
+  controllers: [WorkflowsController, FoldersController],
   providers: [
     TriggerScheduler,
     RecoveryScheduler,
     WorkflowEngine,
     WorkflowsService,
+    FoldersService,
     // Workers only run where PROCESS_ROLE allows (all | worker).
     ...(runsWorkers() ? [TriggerPollProcessor, WorkflowRunProcessor] : []),
   ],

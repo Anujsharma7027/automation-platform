@@ -31,6 +31,10 @@ export class CreateWorkflowDto {
   @MaxLength(120)
   name!: string;
 
+  @IsOptional()
+  @IsMongoId()
+  folderId?: string | null;
+
   /** Omitted (or null) for a draft whose trigger is not set up yet. */
   @IsOptional()
   @ValidateNested()
@@ -61,6 +65,10 @@ export class UpdateWorkflowDto {
   @MinLength(1)
   @MaxLength(120)
   name?: string;
+
+  @IsOptional()
+  @IsMongoId()
+  folderId?: string | null;
 
   /** `null` clears the definition while a draft is incomplete. */
   @IsOptional()

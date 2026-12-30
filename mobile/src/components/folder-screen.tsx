@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { useAuth } from '@/auth/auth-context';
+import { foldersApi, workflowsApi, type FolderRecord, type Workflow } from '@/auth/auth-api';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
 
@@ -25,32 +26,11 @@ const APP_NAMES: Record<string, string> = {
   'logos:google-gmail': 'Gmail', 'logos:slack-icon': 'Slack', 'logos:discord-icon': 'Discord', 'logos:notion-icon': 'Notion', 'logos:airtable': 'Airtable',
   'logos:google-calendar': 'Calendar', 'thesvg-color:google-drive-2026': 'Drive', 'logos:github-icon': 'GitHub', 'logos:webhooks': 'Webhooks', 'logos:openai-icon': 'ChatGPT',
 };
-const POOL: Icon[] = ['logos:google-gmail', 'logos:slack-icon', 'logos:notion-icon', 'logos:airtable', 'logos:google-calendar', 'thesvg-color:google-drive-2026', 'logos:openai-icon'];
-const NAMES = [
-  'Send new leads to Slack', 'Save attachments to Drive', 'Summarize emails with AI', 'Log form replies in Airtable', 'Post release notes',
-  'Create tasks from starred mail', 'Daily digest to channel', 'Sync meetings to Notion', 'Welcome new subscribers', 'Archive invoices',
-];
-
-const EDITED = ['Edited just now', 'Edited 12 min ago', 'Edited 3 hr ago', 'Edited yesterday', 'Edited 4 days ago'];
-const RAN = ['Ran 2 min ago', 'Ran 18 min ago', 'Ran 1 hr ago', 'Ran 3 hr ago', 'Waiting for events'];
-const EVERY = ['every 2 min', 'every 5 min', 'every 15 min'];
-
-// UI-only mock zaps, generated from the folder's apps so each folder feels distinct.
-function mockZaps(id: string, apps: Icon[], count: number): Zap[] {
-  const base = apps.length ? apps : POOL.slice(0, 2);
-  let seed = [...id].reduce((a, c) => a + c.charCodeAt(0), 0);
-  const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
-  return Array.from({ length: count }, (_, i) => {
-    const first = base[i % base.length];
-    const others = [...base, ...POOL].filter((a) => a !== first);
-    const second = others[Math.floor(rnd() * others.length)];
-    const r = rnd();
-    const status: Status = r < 0.55 ? 'live' : r < 0.78 ? 'draft' : r < 0.92 ? 'stopped' : 'error';
-    const edited = EDITED[Math.floor(rnd() * EDITED.length)];
-    const meta = status === 'live' ? RAN[i % RAN.length] : status === 'stopped' ? `Stopped · ${edited}` : status === 'error' ? 'Turned off · needs attention' : edited;
-    return { id: `${id}-${i}`, name: NAMES[(i + id.length) % NAMES.length], icons: [first, second], status, meta, runs: status === 'live' ? EVERY[i % EVERY.length] : undefined, owner: 'You' };
-  });
-}
+const APP_ICONS: Record<string, Icon> = { gmail: 'logos:google-gmail', slack: 'logos:slack-icon', discord: 'logos:discord-icon', notion: 'logos:notion-icon', airtable: 'logos:airtable', google_calendar: 'logos:google-calendar', google_drive: 'thesvg-color:google-drive-2026', github: 'logos:github-icon', openai: 'logos:openai-icon', google_sheets: 'thesvg-color:google-sheets-2026' };
+const fromWorkflow = (w: Workflow): Zap => {
+  const icons = [...new Set<Icon>([...(w.trigger && APP_ICONS[w.trigger.app] ? [APP_ICONS[w.trigger.app]] : []), ...w.steps.map((step) => APP_ICONS[step.app]).filter((icon): icon is Icon => Boolean(icon))])].slice(0, 2);
+  return { id: w.id, name: w.name, icons, status: w.status === 'active' ? 'live' : w.status === 'error' ? 'error' : w.status === 'paused' ? 'stopped' : 'draft', meta: w.status === 'active' ? 'Live' : w.status === 'error' ? (w.statusReason || 'Needs attention') : w.status === 'paused' ? 'Stopped' : 'Draft', owner: 'You' };
+};
 
 type Filter = 'all' | Status;
 const FILTERS: { key: Filter; label: string; icon: Icon }[] = [
@@ -62,25 +42,10 @@ const FILTERS: { key: Filter; label: string; icon: Icon }[] = [
 ];
 
 
-const FOLDER_NAMES = ['Marketing', 'Social Media', 'Sales', 'Operations', 'Engineering', 'AI Content'];
-const PEOPLE = [
-  { key: 'You', hint: 'you@taskvyn.app', color: '#1D1D1F' },
-  { key: 'Sarah Kim', hint: 'sarah@acme.com', color: '#2F54C8' },
-  { key: 'Daniel Reyes', hint: 'daniel@acme.com', color: '#B8642A' },
-  { key: 'Priya Shah', hint: 'priya@acme.com', color: '#1F8A5B' },
-];
-const ACCOUNTS = [
-  { key: 'Acme Inc.', hint: 'Team workspace · 12 members', icon: 'lucide:building-2' as Icon },
-  { key: 'Personal', hint: 'Your personal account', icon: 'lucide:user' as Icon },
-  { key: 'Side Projects', hint: 'Workspace · 3 members', icon: 'lucide:rocket' as Icon },
-];
 
 export type MenuItem = { label: string; icon: Icon; onPress: () => void; destructive?: boolean; divider?: boolean };
 export type Anchor = { top?: number; bottom?: number; right: number };
-type Dialog = { kind: 'rename' | 'delete' | 'move' | 'owner' | 'copy'; ids: string[] } | null;
-
-let seq = 0;
-const uid = () => `z-${Date.now().toString(36)}-${(seq++).toString(36)}`;
+type Dialog = { kind: 'rename' | 'delete' | 'move'; ids: string[] } | null;
 
 export function FolderScreen() {
   const insets = useSafeAreaInsets();
@@ -89,7 +54,11 @@ export function FolderScreen() {
   const [avatarFailed, setAvatarFailed] = useState(false);
   const params = useLocalSearchParams<{ id: string; name?: string; apps?: string; count?: string }>();
   const folderName = params.name || 'Folder';
-  const [zaps, setZaps] = useState<Zap[]>(() => mockZaps(params.id ?? 'f', (params.apps ? params.apps.split(',').filter(Boolean) : []) as Icon[], Number(params.count ?? 4)));
+  const [zaps, setZaps] = useState<Zap[]>([]);
+  const [folders, setFolders] = useState<FolderRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const reload = () => { setLoading(true); void Promise.all([workflowsApi.list(params.id), foldersApi.list()]).then(([items, allFolders]) => { setZaps(items.map(fromWorkflow)); setFolders(allFolders); }).catch(() => setToast('Could not load workflows')).finally(() => setLoading(false)); };
+  useEffect(() => { reload(); }, [params.id]);
   const [filter, setFilter] = useState<Filter>('all');
   const [menu, setMenu] = useState<{ items: MenuItem[]; anchor: Anchor } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -150,12 +119,11 @@ export function FolderScreen() {
   const nameOf = (ids: string[]) => (ids.length === 1 ? `“${zaps.find((z) => z.id === ids[0])?.name ?? 'Zap'}”` : plural(ids.length));
 
   const duplicate = (ids: string[]) => {
-    setZaps((prev) => {
-      const out: Zap[] = [];
-      prev.forEach((z) => { out.push(z); if (ids.includes(z.id)) out.push({ ...z, id: uid(), name: `${z.name} copy`, status: 'draft', meta: 'Edited just now', runs: undefined }); });
-      return out;
-    });
-    setToast(`Duplicated ${plural(ids.length)}`);
+    void workflowsApi.list().then(async (items) => {
+      const copies = items.filter((item) => ids.includes(item.id));
+      await Promise.all(copies.map((item) => workflowsApi.create({ name: `${item.name} copy`, folderId: item.folderId, trigger: item.trigger, steps: item.steps, canvas: item.canvas?.nodes && item.canvas.steps ? { nodes: item.canvas.nodes, steps: item.canvas.steps } : undefined, pollIntervalSeconds: item.pollIntervalSeconds })));
+      setToast(`Duplicated ${plural(copies.length)}`); reload();
+    }).catch(() => setToast('Could not duplicate workflows'));
   };
   const exportZaps = (ids: string[]) => {
     const list = zaps.filter((z) => ids.includes(z.id)).map(({ name, icons, status }) => ({ name, apps: icons.map((i) => APP_NAMES[i] ?? i), status }));
@@ -167,15 +135,12 @@ export function FolderScreen() {
     { label: 'View history', icon: 'lucide:history', onPress: () => router.push('/history') },
     { label: 'Duplicate', icon: 'lucide:copy', onPress: () => duplicate([zap.id]) },
     { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids: [zap.id] }) },
-    { label: 'Change owner', icon: 'lucide:user-round-cog', onPress: () => setDialog({ kind: 'owner', ids: [zap.id] }) },
-    { label: 'Copy to another account', icon: 'lucide:copy-plus', onPress: () => setDialog({ kind: 'copy', ids: [zap.id] }) },
     { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids: [zap.id] }) },
   ] });
   const openBulkMenu = () => {
     const ids = [...selected];
     setMenu({ anchor: { top: topPad + 52, right: 16 }, items: [
       { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids }) },
-      { label: 'Copy to another account', icon: 'lucide:copy-plus', onPress: () => setDialog({ kind: 'copy', ids }) },
       { label: 'Export', icon: 'lucide:download', onPress: () => exportZaps(ids) },
       { label: `Delete ${plural(ids.length)}`, icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids }) },
     ] });
@@ -184,12 +149,6 @@ export function FolderScreen() {
     const right = Math.max(16, screenW - (x + w));
     return y + h + 340 > screenH ? { bottom: screenH - y + 6, right } : { top: y + h + 6, right };
   };
-  const finish = (msg: string, ids: string[], update?: (z: Zap) => Zap | null) => {
-    if (update) setZaps((prev) => prev.flatMap((z) => (ids.includes(z.id) ? (update(z) ?? []) : [z])));
-    setSelected((prev) => { const n = new Set(prev); ids.forEach((id) => n.delete(id)); return n; });
-    setToast(msg);
-  };
-
   return (
     <View onTouchStart={blurSearch} style={styles.screen}>
       <BlurTargetView ref={blurTarget} style={styles.screen}>
@@ -223,7 +182,7 @@ export function FolderScreen() {
               {shown.map((z) => <ZapCard key={z.id} onLongPress={() => { blurSearch(); toggle(z.id); }}
                 onMore={(x, y, w, h) => openRowMenu(z, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(z.id) : router.push('/canvas'))}
                 selected={selected.has(z.id)} selecting={selecting} zap={z} />)}
-            </View> : <View style={styles.empty}>
+            </View> : loading ? <View style={styles.empty}><Text style={styles.emptyText}>Loading workflows…</Text></View> : <View style={styles.empty}>
               <View style={styles.emptyIcon}><IconifyIcon color={INK} name={zaps.length ? 'lucide:search-x' : 'lucide:zap'} size={22} /></View>
               <Text style={styles.emptyTitle}>{zaps.length ? 'No zaps match' : 'No zaps yet'}</Text>
               <Text style={styles.emptyText}>{zaps.length ? 'Try another name, app or filter.' : 'Create your first zap to automate work in this folder.'}</Text>
@@ -296,20 +255,13 @@ export function FolderScreen() {
       {menu ? <ContextMenu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} /> : null}
 
       {dialog?.kind === 'rename' ? <RenameModal initial={zaps.find((z) => z.id === dialog.ids[0])?.name ?? ''} onClose={() => setDialog(null)}
-        onSave={(name) => finish('Zap renamed', dialog.ids, (z) => ({ ...z, name }))} /> : null}
+        onSave={(name) => { const id = dialog.ids[0]; void workflowsApi.update(id, { name }).then(() => { setToast('Workflow renamed'); reload(); }).catch(() => setToast('Could not rename workflow')); setDialog(null); }} /> : null}
       {dialog?.kind === 'delete' ? <ConfirmDialog action="Delete" onClose={() => setDialog(null)}
         message={`${nameOf(dialog.ids)} and ${dialog.ids.length === 1 ? 'its' : 'their'} run history will be removed. This can’t be undone.`}
-        onConfirm={() => finish(`Deleted ${plural(dialog.ids.length)}`, dialog.ids, () => null)} title={dialog.ids.length === 1 ? 'Delete zap?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
+        onConfirm={() => { const ids = [...dialog.ids]; void Promise.all(ids.map((id) => workflowsApi.remove(id))).then(() => { setToast(`Deleted ${plural(ids.length)}`); reload(); }).catch(() => setToast('Could not delete workflow')); clear(); }} title={dialog.ids.length === 1 ? 'Delete workflow?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
       {dialog?.kind === 'move' ? <PickerDrawer action="Move" onClose={() => setDialog(null)} subtitle={`Move ${nameOf(dialog.ids)} to another folder.`} title="Move to folder"
-        options={FOLDER_NAMES.filter((n) => n !== folderName).map((n) => ({ key: n, label: n, icon: 'lucide:folder' as Icon }))}
-        onConfirm={(to) => finish(`Moved ${plural(dialog.ids.length)} to ${to}`, dialog.ids, () => null)} /> : null}
-      {dialog?.kind === 'owner' ? <PickerDrawer action="Change owner" initial={zaps.find((z) => z.id === dialog.ids[0])?.owner} onClose={() => setDialog(null)}
-        subtitle="The new owner can edit, turn off and delete this zap." title="Change owner"
-        options={PEOPLE.map((p) => ({ key: p.key, label: p.key, hint: p.hint, avatar: p.color }))}
-        onConfirm={(to) => finish(`Owner changed to ${to}`, dialog.ids, (z) => ({ ...z, owner: to }))} /> : null}
-      {dialog?.kind === 'copy' ? <PickerDrawer action="Copy" onClose={() => setDialog(null)} subtitle={`A copy of ${nameOf(dialog.ids)} is created as a draft.`} title="Copy to another account"
-        options={ACCOUNTS.map((a) => ({ key: a.key, label: a.key, hint: a.hint, icon: a.icon }))}
-        onConfirm={(to) => finish(`Copied ${plural(dialog.ids.length)} to ${to}`, dialog.ids)} /> : null}
+        options={[{ key: '__unorganized', label: 'Unorganized', icon: 'lucide:inbox' as Icon }, ...folders.filter((f) => f.id !== params.id).map((f) => ({ key: f.id, label: f.name, icon: 'lucide:folder' as Icon }))]}
+        onConfirm={(to) => { const ids = [...dialog.ids]; void foldersApi.move(ids, to === '__unorganized' ? null : to).then(() => { setToast(`Moved ${plural(ids.length)}`); reload(); clear(); }).catch(() => setToast('Could not move workflows')); }} /> : null}
     </View>
   );
 }

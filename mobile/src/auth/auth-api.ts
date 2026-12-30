@@ -218,7 +218,7 @@ export const integrationsApi = {
 
 export type WorkflowStepConfig = { id: string; app: string; operation: string; connectionId?: string | null; input: Record<string, unknown> };
 export type Workflow = {
-  id: string; name: string; status: 'draft' | 'active' | 'paused' | 'error'; statusReason: string | null;
+  id: string; name: string; folderId: string | null; status: 'draft' | 'active' | 'paused' | 'error'; statusReason: string | null;
   trigger: WorkflowStepConfig | null; steps: WorkflowStepConfig[]; pollIntervalSeconds: number; lastRunAt: string | null;
   /** Saved editor layout; `nodes` are canvas cards, `steps` per-card settings. */
   canvas: { nodes?: unknown[]; steps?: Record<string, unknown> } | null;
@@ -239,8 +239,17 @@ export type HistoryStatus = 'succeeded' | 'failed' | 'running' | 'blocked';
 export type HistoryQuery = { status?: HistoryStatus; workflowId?: string; workflowIds?: string; from?: string; to?: string; before?: string; search?: string; limit?: number };
 export type HistoryPage = { runs: HistoryRun[]; nextCursor: string | null };
 type WorkflowBody = {
-  name: string; trigger: WorkflowStepConfig | null; steps: WorkflowStepConfig[]; pollIntervalSeconds?: number;
+  name: string; folderId?: string | null; trigger: WorkflowStepConfig | null; steps: WorkflowStepConfig[]; pollIntervalSeconds?: number;
   canvas?: { nodes: unknown[]; steps: Record<string, unknown> };
+};
+
+export type FolderRecord = { id: string; name: string; teamId: string | null; workflowCount: number };
+export const foldersApi = {
+  list: () => api<FolderRecord[]>('/folders', {}, true),
+  create: (name: string) => api<FolderRecord>('/folders', { method: 'POST', body: JSON.stringify({ name }) }, true),
+  rename: (id: string, name: string) => api<FolderRecord>(`/folders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }, true),
+  remove: (id: string) => api<{ id: string; deleted: true; workflowsDeleted: number }>(`/folders/${encodeURIComponent(id)}`, { method: 'DELETE' }, true),
+  move: (workflowIds: string[], folderId: string | null) => api<{ moved: number; folderId: string | null }>('/folders/move', { method: 'POST', body: JSON.stringify({ workflowIds, folderId }) }, true),
 };
 
 const clean = (step: WorkflowStepConfig): WorkflowStepConfig => ({
@@ -248,7 +257,7 @@ const clean = (step: WorkflowStepConfig): WorkflowStepConfig => ({
 });
 
 export const workflowsApi = {
-  list: () => api<Workflow[]>('/workflows', {}, true),
+  list: (folderId?: string) => api<Workflow[]>(`/workflows${folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''}`, {}, true),
   get: (id: string) => api<Workflow>(`/workflows/${encodeURIComponent(id)}`, {}, true),
   create: (body: WorkflowBody) => api<Workflow>('/workflows', { method: 'POST', body: JSON.stringify({ ...body, trigger: body.trigger ? clean(body.trigger) : null, steps: body.steps.map(clean) }) }, true),
   update: (id: string, body: Partial<WorkflowBody>) => api<Workflow>(`/workflows/${id}`, {

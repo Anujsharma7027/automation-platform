@@ -1,5 +1,5 @@
 import {
-  BadRequestException, ConflictException, Injectable, HttpException, HttpStatus, ServiceUnavailableException, UnauthorizedException,
+  BadRequestException, ConflictException, Injectable, HttpException, HttpStatus, Optional, ServiceUnavailableException, UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -12,6 +12,7 @@ import { MailService } from '../mail/mail.service';
 import { UsersService, normalizeEmail } from '../users/users.service';
 import { EmailOtp } from './schemas/email-otp.schema/email-otp.schema';
 import { RefreshSession } from './schemas/refresh-session.schema/refresh-session.schema';
+import { Folder } from '../workflows/schemas/folder.schema';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_COOLDOWN_MS = 60 * 1000;
@@ -30,6 +31,7 @@ export class AuthService {
     private readonly config: ConfigService,
     @InjectModel(EmailOtp.name) private readonly otps: Model<EmailOtp>,
     @InjectModel(RefreshSession.name) private readonly sessions: Model<RefreshSession>,
+    @Optional() @InjectModel(Folder.name) private readonly folders?: Model<Folder>,
   ) {}
 
   async signup(input: { name: string; email: string; password: string }) {
@@ -43,6 +45,7 @@ export class AuthService {
       if (isDuplicateKey(error)) throw new ConflictException('An account with this email already exists');
       throw error;
     }
+    await this.ensurePersonalFolder(user.id);
     try {
       await this.sendOtp(user.id, user.email, user.profile?.name ?? user.name ?? user.email.split('@')[0], 'verification');
       return { message: 'Account created. Check your email for a verification code.', email: user.email };
@@ -135,6 +138,7 @@ export class AuthService {
         isEmailVerified: true,
         lastLoginAt: new Date(),
       });
+      await this.ensurePersonalFolder(user.id);
       return this.issueTokens(user.id);
     } catch (error) {
       if (!isDuplicateKey(error)) throw error;
@@ -145,6 +149,15 @@ export class AuthService {
       if (!updated) throw new ConflictException('This Google account could not be updated');
       return this.issueTokens(updated.id);
     }
+  }
+
+  private async ensurePersonalFolder(userId: string) {
+    if (!this.folders) return;
+    await this.folders.updateOne(
+      { ownerId: new Types.ObjectId(userId), teamId: null, name: 'Personal' },
+      { $setOnInsert: { ownerId: new Types.ObjectId(userId), teamId: null, name: 'Personal' } },
+      { upsert: true },
+    ).exec();
   }
 
   async forgotPassword(emailInput: string) {

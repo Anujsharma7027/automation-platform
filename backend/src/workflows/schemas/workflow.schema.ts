@@ -74,6 +74,9 @@ export class Workflow {
   @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true })
   userId!: Types.ObjectId;
 
+  @Prop({ type: Types.ObjectId, ref: 'Folder', default: null, index: true })
+  folderId!: Types.ObjectId | null;
+
   @Prop({ required: true, trim: true, maxlength: 120 })
   name!: string;
 
@@ -111,4 +114,5 @@ export class Workflow {
 
 export const WorkflowSchema = SchemaFactory.createForClass(Workflow);
 WorkflowSchema.index({ userId: 1, updatedAt: -1 }, { name: 'user_recent' });
+WorkflowSchema.index({ userId: 1, folderId: 1, updatedAt: -1 }, { name: 'user_folder_recent' });
 WorkflowSchema.index({ 'trigger.connectionId': 1 }, { name: 'trigger_connection' });

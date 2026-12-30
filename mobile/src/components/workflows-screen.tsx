@@ -7,6 +7,7 @@ import Svg, { Circle, ClipPath, Defs, FeGaussianBlur, Filter, G, LinearGradient,
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/auth/auth-context';
+import { foldersApi, workflowsApi } from '@/auth/auth-api';
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
@@ -29,19 +30,7 @@ const SCOPES: { key: Scope | 'all'; label: string; hint: string; icon: Icon }[] 
   { key: 'shared', label: 'Shared with me', hint: 'Owned by other people', icon: 'lucide:share-2' },
 ];
 
-// UI-only sample data until folders are backed by the API.
-const FOLDERS: Folder[] = [
-  { id: 'marketing', name: 'Marketing', count: 4, scope: 'personal', owner: 'Personal', ownerColor: '#8A8A8A', apps: ['logos:google-gmail', 'logos:slack-icon'], papers: ['white', 'white'] },
-  { id: 'social', name: 'Social Media', count: 12, scope: 'team', owner: 'Acme Inc.', ownerColor: '#2F54C8', apps: ['logos:slack-icon', 'logos:discord-icon', 'logos:notion-icon', 'logos:notion-icon'], papers: ['red', 'yellow', 'white'] },
-  { id: 'sales', name: 'Sales', count: 5, scope: 'shared', owner: 'Sarah Kim', ownerColor: '#2F54C8', apps: ['logos:airtable', 'logos:google-calendar'], papers: ['yellow'] },
-  { id: 'ops', name: 'Operations', count: 2, scope: 'personal', owner: 'Personal', ownerColor: '#8A8A8A', apps: ['thesvg-color:google-drive-2026'], papers: ['white'] },
-  { id: 'dev', name: 'Engineering', count: 7, scope: 'team', owner: 'Acme Inc.', ownerColor: '#2F54C8', apps: ['logos:github-icon', 'logos:webhooks'], papers: ['white'] },
-  { id: 'ai', name: 'AI Content', count: 3, scope: 'shared', owner: 'Daniel R.', ownerColor: '#8A8A8A', apps: ['logos:openai-icon'], papers: ['yellow'] },
-];
-
-// Unique ids for folders made on device (Date.now alone can repeat within the same millisecond).
-let idSeq = 0;
-const uid = () => `f-${Date.now().toString(36)}-${(idSeq++).toString(36)}`;
+const APP_ICONS: Record<string, Icon> = { gmail: 'logos:google-gmail', slack: 'logos:slack-icon', discord: 'logos:discord-icon', notion: 'logos:notion-icon', airtable: 'logos:airtable', google_calendar: 'logos:google-calendar', google_drive: 'thesvg-color:google-drive-2026', github: 'logos:github-icon', openai: 'logos:openai-icon', google_sheets: 'thesvg-color:google-sheets-2026', webhook: 'logos:webhooks' };
 
 export function WorkflowsScreen() {
   const insets = useSafeAreaInsets();
@@ -63,7 +52,21 @@ export function WorkflowsScreen() {
     searchRef.current?.blur(); Keyboard.dismiss(); setFocused(false);
   };
 
-  const [all, setAll] = useState<Folder[]>(FOLDERS);
+  const [all, setAll] = useState<Folder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [folderRows, workflows] = await Promise.all([foldersApi.list(), workflowsApi.list()]);
+      setAll(folderRows.map((folder) => {
+        const items = workflows.filter((workflow) => workflow.folderId === folder.id);
+        const apps = [...new Set(items.flatMap((workflow) => [...(workflow.trigger ? [APP_ICONS[workflow.trigger.app]] : []), ...workflow.steps.map((step) => APP_ICONS[step.app])]).filter((icon): icon is Icon => Boolean(icon)))].slice(0, 2);
+        return { id: folder.id, name: folder.name, count: folder.workflowCount, owner: folder.teamId ? 'Team' : 'Personal', ownerColor: folder.teamId ? '#2F54C8' : '#8A8A8A', apps, papers: folder.workflowCount > 2 ? ['red', 'yellow', 'white'] : ['white', 'white'], scope: folder.teamId ? 'team' : 'personal' };
+      }));
+    } catch { setAll([]); }
+    finally { setLoading(false); }
+  }, []);
+  useFocusEffect(useCallback(() => { void reload(); }, [reload]));
   const [scope, setScope] = useState<Scope | 'all'>('all');
   const [sheet, setSheet] = useState<'create' | 'filter' | 'actions' | 'rename' | 'delete' | 'info' | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -97,29 +100,13 @@ export function WorkflowsScreen() {
   const picked = all.filter((f) => selected.has(f.id));
   const allSelected = folders.length > 0 && folders.every((f) => selected.has(f.id));
   const title = selecting ? `${selected.size} selected` : 'Workflows';
-  const setPinned = (ids: Set<string>, pinned: boolean) => setAll((prev) => prev.map((f) => (ids.has(f.id) ? { ...f, pinned } : f)));
-  const duplicate = (ids: Set<string>) => setAll((prev) => {
-    const names = new Set(prev.map((f) => f.name.toLowerCase()));
-    const copies = prev.filter((f) => ids.has(f.id)).map((f, i) => {
-      let name = `${f.name} copy`; let n = 2;
-      while (names.has(name.toLowerCase())) name = `${f.name} copy ${n++}`;
-      names.add(name.toLowerCase());
-      return { ...f, id: uid(), name, pinned: false, scope: 'personal' as Scope, owner: 'Personal', ownerColor: MUTED };
-    });
-    return [...copies, ...prev];
-  });
   const share = (list: Folder[]) => { void Share.share({ message: list.map((f) => `${f.name} (${f.count} workflows)`).join('\n') }).catch(() => undefined); };
-  const allPinned = picked.length > 0 && picked.every((f) => f.pinned);
   const menuItems: MenuItem[] = picked.length === 1 ? [
     { label: 'View info', icon: 'lucide:info', onPress: () => setSheet('info') },
     { label: 'Rename', icon: 'lucide:pencil', onPress: () => setSheet('rename') },
-    { label: picked[0].pinned ? 'Unpin' : 'Pin to top', icon: picked[0].pinned ? 'lucide:pin-off' : 'lucide:pin', onPress: () => { setPinned(selected, !picked[0].pinned); clearSelection(); } },
-    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => { duplicate(selected); clearSelection(); } },
     { label: 'Share', icon: 'lucide:share', onPress: () => share(picked) },
     { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setSheet('delete') },
   ] : [
-    { label: allPinned ? 'Unpin all' : 'Pin to top', icon: allPinned ? 'lucide:pin-off' : 'lucide:pin', onPress: () => { setPinned(selected, !allPinned); clearSelection(); } },
-    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => { duplicate(selected); clearSelection(); } },
     { label: 'Share', icon: 'lucide:share', onPress: () => share(picked) },
     { label: `Delete ${picked.length} folders`, icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setSheet('delete') },
   ];
@@ -145,7 +132,7 @@ export function WorkflowsScreen() {
               </Pressable> : null}
             </Pressable>
 
-            {folders.length ? <View style={styles.grid}>
+            {loading ? <View style={styles.empty}><Text style={styles.emptyText}>Loading folders…</Text></View> : folders.length ? <View style={styles.grid}>
               {folders.map((f) => <FolderCard folder={f} key={f.id} onLongPress={() => { blurSearch(); toggle(f.id); }}
                 onPress={() => {
                   if (selecting) { toggle(f.id); return; }
@@ -215,14 +202,14 @@ export function WorkflowsScreen() {
       <BottomNav blurTarget={blurTarget} initial="workflows" />
       {sheet === 'actions' && picked.length ? <ActionMenu items={menuItems} onClose={() => setSheet(null)} /> : null}
       {sheet === 'rename' && picked.length === 1 ? <CreateFolderModal action="Rename" existing={all.filter((f) => f.id !== picked[0].id).map((f) => f.name)} initial={picked[0].name}
-        onClose={() => setSheet(null)} onCreate={(name) => { setAll((prev) => prev.map((f) => (f.id === picked[0].id ? { ...f, name } : f))); clearSelection(); }} title="Rename folder" /> : null}
+        onClose={() => setSheet(null)} onCreate={(name) => { void foldersApi.rename(picked[0].id, name).then(() => reload()).catch(() => undefined); clearSelection(); }} title="Rename folder" /> : null}
       {sheet === 'delete' && picked.length ? <ConfirmModal action="Delete" onClose={() => setSheet(null)}
-        onConfirm={() => { setAll((prev) => prev.filter((f) => !selected.has(f.id))); clearSelection(); }}
-        message={picked.length === 1 ? `“${picked[0].name}” and its ${picked[0].count} workflows will be removed. This can’t be undone.` : `${picked.length} folders and all their workflows will be removed. This can’t be undone.`}
+        onConfirm={() => { const ids = picked.map((f) => f.id); void Promise.all(ids.map((id) => foldersApi.remove(id))).then(() => reload()).catch(() => undefined); clearSelection(); }}
+        message={picked.length === 1 ? `All ${picked[0].count} workflows in “${picked[0].name}” will be deleted. Any running workflows will pause first. This can’t be undone.` : `All workflows in these ${picked.length} folders will be deleted. Any running workflows will pause first. This can’t be undone.`}
         title={picked.length === 1 ? 'Delete folder?' : `Delete ${picked.length} folders?`} /> : null}
       {sheet === 'info' && picked.length === 1 ? <InfoDrawer folder={picked[0]} onClose={() => setSheet(null)} onRename={() => setSheet('rename')} onShare={() => share(picked)} /> : null}
       {sheet === 'create' ? <CreateFolderModal existing={all.map((f) => f.name)} onClose={() => setSheet(null)} onCreate={(name) => {
-        setAll((prev) => [{ id: uid(), name, count: 0, owner: 'Personal', ownerColor: MUTED, apps: [], papers: ['white'], scope: 'personal' }, ...prev]);
+        void foldersApi.create(name).then(() => reload()).catch(() => undefined);
         if (scope !== 'all' && scope !== 'personal') setScope('all');
         setSearch('');
       }} /> : null}

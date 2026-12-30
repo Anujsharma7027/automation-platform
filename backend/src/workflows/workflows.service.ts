@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'node:crypto';
 import { isValidObjectId, Model, Types } from 'mongoose';
@@ -11,6 +11,7 @@ import { StepRunner } from '../integrations/step-runner.service';
 import { CreateWorkflowDto, RunHistoryDto, UpdateWorkflowDto, WorkflowStepDto } from './dto/workflow.dto';
 import { WorkflowRun } from './schemas/workflow-run.schema';
 import { Workflow, WorkflowDocument, WorkflowStep } from './schemas/workflow.schema';
+import { Folder } from './schemas/folder.schema';
 import { TriggerScheduler } from './trigger-scheduler.service';
 import { toStepRef, WorkflowEngine } from './workflow-engine.service';
 
@@ -27,10 +28,16 @@ export class WorkflowsService {
     private readonly scheduler: TriggerScheduler,
     private readonly engine: WorkflowEngine,
     private readonly runner: StepRunner,
+    @Optional() @InjectModel(Folder.name) private readonly folders?: Model<Folder>,
   ) {}
 
-  async list(userId: string) {
-    const items = await this.workflows.find({ userId: new Types.ObjectId(userId) }).sort({ updatedAt: -1 }).limit(200).lean().exec();
+  async list(userId: string, folderId?: string) {
+    const filter: Record<string, unknown> = { userId: new Types.ObjectId(userId) };
+    if (folderId !== undefined) {
+      if (folderId === 'unorganized') filter.folderId = null;
+      else filter.folderId = await this.validateFolder(userId, folderId);
+    }
+    const items = await this.workflows.find(filter).sort({ updatedAt: -1 }).limit(folderId ? 500 : 200).lean().exec();
     return items.map((item) => present(item as unknown as Workflow & { _id: Types.ObjectId }));
   }
 
@@ -39,11 +46,13 @@ export class WorkflowsService {
   }
 
   async create(userId: string, dto: CreateWorkflowDto) {
+    const folderId = await this.validateFolder(userId, dto.folderId);
     const steps = (dto.steps ?? []).map(toStep);
     const trigger = dto.trigger ? toStep(dto.trigger) : undefined;
     if (trigger) this.validateStructure(trigger, steps);
     const workflow = await this.workflows.create({
       userId: new Types.ObjectId(userId),
+      folderId,
       name: dto.name.trim(),
       status: 'draft',
       ...(trigger ? { trigger } : {}),
@@ -66,6 +75,7 @@ export class WorkflowsService {
       JSON.stringify(workflow.trigger ? toComparable(workflow.trigger) : null) !== JSON.stringify(trigger ? toComparable(trigger) : null);
     workflow.set({
       ...(dto.name ? { name: dto.name.trim() } : {}),
+      ...(dto.folderId !== undefined ? { folderId: await this.validateFolder(userId, dto.folderId) } : {}),
       trigger,
       steps,
       ...(dto.canvas ? { canvas: dto.canvas } : {}),
@@ -286,6 +296,14 @@ export class WorkflowsService {
     if (!workflow) throw new NotFoundException('Workflow not found');
     return workflow;
   }
+
+  private async validateFolder(userId: string, folderId?: string | null): Promise<Types.ObjectId | null> {
+    if (!folderId) return null;
+    if (!isValidObjectId(folderId) || !this.folders || !await this.folders.exists({ _id: folderId, ownerId: new Types.ObjectId(userId), teamId: null })) {
+      throw new NotFoundException('Folder not found');
+    }
+    return new Types.ObjectId(folderId);
+  }
 }
 
 function requireTrigger(workflow: WorkflowDocument): WorkflowStep {
@@ -316,6 +334,7 @@ function present(workflow: WorkflowDocument | (Workflow & { _id: Types.ObjectId 
   return {
     id: documentId(workflow),
     name: workflow.name,
+    folderId: workflow.folderId?.toString() ?? null,
     status: workflow.status,
     statusReason: workflow.statusReason ?? null,
     trigger: workflow.trigger ? presentStep(workflow.trigger) : null,
