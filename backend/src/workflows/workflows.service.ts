@@ -41,6 +41,25 @@ export class WorkflowsService {
     return items.map((item) => present(item as unknown as Workflow & { _id: Types.ObjectId }));
   }
 
+  async listFolder(userId: string, folderId: string, before?: string, requestedLimit = 30) {
+    const validFolderId = await this.validateFolder(userId, folderId);
+    const limit = Math.min(Math.max(Math.trunc(requestedLimit) || 30, 1), 50);
+    const filter: Record<string, unknown> = { userId: new Types.ObjectId(userId), folderId: validFolderId };
+    if (before) {
+      const [dateRaw, idRaw] = before.split('~');
+      const date = new Date(dateRaw);
+      if (!dateRaw || Number.isNaN(date.getTime()) || !isValidObjectId(idRaw)) throw new BadRequestException('Invalid workflow page cursor');
+      filter.$or = [{ updatedAt: { $lt: date } }, { updatedAt: date, _id: { $lt: new Types.ObjectId(idRaw) } }];
+    }
+    const rows = await this.workflows.find(filter).sort({ updatedAt: -1, _id: -1 }).limit(limit + 1).lean().exec();
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      workflows: page.map((item) => present(item as unknown as Workflow & { _id: Types.ObjectId })),
+      nextCursor: rows.length > limit && last ? `${last.updatedAt.toISOString()}~${String(last._id)}` : null,
+    };
+  }
+
   async get(userId: string, id: string) {
     return present(await this.findOwned(userId, id));
   }

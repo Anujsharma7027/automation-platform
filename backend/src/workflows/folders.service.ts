@@ -22,7 +22,15 @@ export class FoldersService {
       this.workflows.aggregate([{ $match: { userId: owner } }, { $group: { _id: '$folderId', count: { $sum: 1 } } }]).exec(),
     ]);
     const byId = new Map(counts.map((item) => [String(item._id), item.count]));
-    return folders.map((folder) => ({ id: String(folder._id), name: folder.name, teamId: null, workflowCount: byId.get(String(folder._id)) ?? 0 }));
+    const folderIds = folders.map((folder) => folder._id);
+    const previews = folderIds.length ? await this.workflows.aggregate<{ _id: Types.ObjectId; nodes?: { key?: string; parent?: string | null; icon?: string }[] }>([
+      { $match: { userId: owner, folderId: { $in: folderIds } } },
+      { $sort: { updatedAt: -1, _id: -1 } },
+      { $project: { folderId: 1, nodes: { $map: { input: { $ifNull: ['$canvas.nodes', []] }, as: 'node', in: { key: '$$node.key', parent: '$$node.parent', icon: '$$node.icon' } } } } },
+      { $group: { _id: '$folderId', nodes: { $first: '$nodes' } } },
+    ]).exec() : [];
+    const previewById = new Map(previews.map((item) => [String(item._id), firstTwoIcons(item.nodes ?? [])]));
+    return folders.map((folder) => ({ id: String(folder._id), name: folder.name, teamId: null, workflowCount: byId.get(String(folder._id)) ?? 0, previewIcons: previewById.get(String(folder._id)) ?? [] }));
   }
 
   async create(ownerId: string, name: string) {
@@ -77,4 +85,16 @@ export class FoldersService {
     if (!clean || clean.length > 80) throw new BadRequestException('Folder name must be between 1 and 80 characters');
     return clean;
   }
+}
+
+function firstTwoIcons(nodes: { key?: string; parent?: string | null; icon?: string }[]) {
+  const queue = nodes.filter((node) => !node.parent);
+  const seen = new Set<string>();
+  const icons: string[] = [];
+  while (queue.length && icons.length < 2) {
+    const node = queue.shift()!;
+    if (node.icon && !seen.has(node.icon)) { seen.add(node.icon); icons.push(node.icon); }
+    queue.push(...nodes.filter((child) => child.parent === node.key));
+  }
+  return icons;
 }

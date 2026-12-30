@@ -29,6 +29,9 @@ import { IconifyIcon } from '@/components/iconify-icon';
 import { ApiError, Workflow, foldersApi, workflowsApi, WorkflowStepConfig } from '@/auth/auth-api';
 import { MappingSource, StepConfigDrawer, StepDraft } from '@/components/automation/step-config-drawer';
 import { useStepIssues } from '@/components/automation/step-status';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryKeys } from '@/auth/query-client';
+import { useAuth } from '@/auth/auth-context';
 
 const NODE_W = 96;
 const NODE_H = 90;
@@ -526,6 +529,18 @@ function Dialog({ title, message, actions, onDismiss, busy }: {
 }
 
 export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { showGmailConnection?: boolean; workflowId?: string } = {}) {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const loadedWorkflowQuery = useQuery({
+    queryKey: queryKeys.workflow(user?.id, workflowId ?? 'new'),
+    queryFn: () => workflowsApi.get(workflowId!),
+    enabled: Boolean(workflowId),
+  });
+  const workflowListQuery = useQuery({
+    queryKey: queryKeys.workflows(user?.id),
+    queryFn: () => workflowsApi.list(),
+    enabled: Boolean(user?.id && !workflowId),
+  });
   const [nodes, setNodes] = useState<FlowNode[]>([]);
   const [history, setHistory] = useState<FlowNode[][]>([]);
   const [future, setFuture] = useState<FlowNode[][]>([]);
@@ -545,7 +560,16 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     stepDrafts,
   );
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
+  const loadedWorkflowId = useRef<string | null>(null);
   const toast = useToast();
+  const syncWorkflowCaches = (saved: Workflow, previousFolderId?: string | null) => {
+    queryClient.setQueryData(queryKeys.workflow(user?.id, saved.id), saved);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.workflows(user?.id) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.folders(user?.id) });
+    for (const folderId of new Set([previousFolderId, saved.folderId].filter((id): id is string => Boolean(id)))) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.folderWorkflows(user?.id, folderId) });
+    }
+  };
   const [running, setRunning] = useState(false);
   const [view, setView] = useState({ w: 390, h: 640 });
   const drawerAnim = useRef(new Animated.Value(0)).current;
@@ -1032,15 +1056,12 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
   // New workflows get the next free per-user default name: Untitled1, Untitled2, …
   useEffect(() => {
     if (workflowId) return;
-    let alive = true;
-    workflowsApi.list().then((list) => {
-      const used = new Set(list.map((w) => w.name));
-      let n = 1;
-      while (used.has(`Untitled${n}`)) n += 1;
-      if (alive) setName((current) => current || `Untitled${n}`);
-    }).catch(() => { if (alive) setName((current) => current || 'Untitled1'); });
-    return () => { alive = false; };
-  }, [workflowId]);
+    if (workflowListQuery.isPending) return;
+    const used = new Set((workflowListQuery.data ?? []).map((item) => item.name));
+    let n = 1;
+    while (used.has(`Untitled${n}`)) n += 1;
+    setName((current) => current || `Untitled${n}`);
+  }, [workflowId, workflowListQuery.data, workflowListQuery.isPending]);
 
   // Frame a reopened workflow once its cards have been laid out.
   const fitAfterLoad = useRef(false);
@@ -1052,25 +1073,25 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
 
   // Reopen a saved workflow exactly as it was left.
   useEffect(() => {
-    if (!workflowId) return;
-    let alive = true;
-    workflowsApi.get(workflowId).then((loaded) => {
-      if (!alive) return;
-      const loadedNodes = (loaded.canvas?.nodes ?? []) as FlowNode[];
-      const loadedSteps = (loaded.canvas?.steps ?? {}) as Record<string, StepDraft>;
-      setWorkflow(loaded);
-      setName(loaded.name);
-      setNodes(loadedNodes);
-      setStepDrafts(loadedSteps);
-      seenSteps.current = new Set(Object.keys(loadedSteps));
-      setSavedSnap(JSON.stringify({ name: loaded.name, nodes: loadedNodes, steps: loadedSteps }));
-      // Workflows turned off by the server (revoked account, repeated failures) explain why.
-      if (loaded.status === 'error' && loaded.statusReason) showNotice(`This workflow was turned off: ${loaded.statusReason}`, true);
-      fitAfterLoad.current = true;
-    }).catch((error: unknown) => showNotice(error instanceof Error ? error.message : 'This workflow could not be opened.', true));
-    return () => { alive = false; };
+    const loaded = loadedWorkflowQuery.data;
+    if (!workflowId || !loaded || loadedWorkflowId.current === workflowId) return;
+    loadedWorkflowId.current = workflowId;
+    const loadedNodes = (loaded.canvas?.nodes ?? []) as FlowNode[];
+    const loadedSteps = (loaded.canvas?.steps ?? {}) as Record<string, StepDraft>;
+    setWorkflow(loaded);
+    setName(loaded.name);
+    setNodes(loadedNodes);
+    setStepDrafts(loadedSteps);
+    seenSteps.current = new Set(Object.keys(loadedSteps));
+    setSavedSnap(JSON.stringify({ name: loaded.name, nodes: loadedNodes, steps: loadedSteps }));
+    if (loaded.status === 'error' && loaded.statusReason) showNotice(`This workflow was turned off: ${loaded.statusReason}`, true);
+    fitAfterLoad.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workflowId]);
+  }, [workflowId, loadedWorkflowQuery.data]);
+  useEffect(() => {
+    if (loadedWorkflowQuery.error) showNotice(loadedWorkflowQuery.error instanceof Error ? loadedWorkflowQuery.error.message : 'This workflow could not be opened.', true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedWorkflowQuery.error]);
 
   const snapshot = useMemo(() => JSON.stringify({ name, nodes, steps: stepDrafts }), [name, nodes, stepDrafts]);
   const dirty = savedSnap === null ? nodes.length > 0 : snapshot !== savedSnap;
@@ -1165,6 +1186,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
       if (!full || !(error instanceof ApiError) || error.status !== 400 || workflow?.status === 'active') throw error;
       saved = await send({ ...base, folderId, trigger: null, steps: [] });
     }
+    syncWorkflowCaches(saved, workflow?.folderId);
     setWorkflow(saved);
     setSavedSnap(snap);
     return saved;
@@ -1202,7 +1224,9 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     if (!workflow || saving) return;
     setSaving(true);
     try {
-      setWorkflow(await workflowsApi.pause(workflow.id));
+      const paused = await workflowsApi.pause(workflow.id);
+      syncWorkflowCaches(paused);
+      setWorkflow(paused);
       showNotice('Workflow paused. Publish it again to resume.');
     } catch (error) {
       showNotice(error instanceof Error ? error.message : 'The workflow could not be stopped.', true);
@@ -1214,7 +1238,13 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
   const deleteWorkflow = async () => {
     setSaving(true);
     try {
-      if (workflow) await workflowsApi.remove(workflow.id);
+      if (workflow) {
+        await workflowsApi.remove(workflow.id);
+        queryClient.removeQueries({ queryKey: queryKeys.workflow(user?.id, workflow.id) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.workflows(user?.id) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.folders(user?.id) });
+        if (workflow.folderId) void queryClient.invalidateQueries({ queryKey: queryKeys.folderWorkflows(user?.id, workflow.folderId) });
+      }
       setDialog(null);
       leave();
     } catch (error) {
@@ -1247,6 +1277,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
       canvas: canvasState(),
     };
     const saved = workflow ? await workflowsApi.update(workflow.id, body) : await workflowsApi.create(body);
+    syncWorkflowCaches(saved, workflow?.folderId);
     setWorkflow(saved);
     setSavedSnap(snap);
     return saved;
@@ -1259,6 +1290,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     try {
       const saved = await saveWorkflow();
       const active = await workflowsApi.activate(saved.id);
+      syncWorkflowCaches(active);
       setWorkflow(active);
       showNotice(`Workflow is on. New ${path.nodes[0]?.label ?? 'trigger'} events are checked every ${Math.round(active.pollIntervalSeconds / 60)} minutes.`);
     } catch (error) {

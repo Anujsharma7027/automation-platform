@@ -13,6 +13,8 @@ import { AiPrompt } from '@/components/explore-screen';
 import { Anchor, ContextMenu, MenuItem, WorkflowRow, WorkflowCard } from '@/components/folder-screen';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { useToast } from '@/components/toast';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryKeys } from '@/auth/query-client';
 import { Template, TemplateCard } from '@/components/template-card';
 import { Fonts } from '@/constants/theme';
 import { useUnreadCount } from '@/components/notifications-store';
@@ -67,7 +69,7 @@ function TeamsArt({ width }: { width: number }) {
 
 /** Maps saved workflows onto the folder screen's card model. */
 function toWorkflowRow(workflow: Workflow): WorkflowRow {
-    return { id: workflow.id, name: workflow.name, icons: topApps(workflow), owner: 'You', ...workflowSummary(workflow) };
+    return { id: workflow.id, name: workflow.name, folderId: workflow.folderId, icons: topApps(workflow), owner: 'You', ...workflowSummary(workflow) };
 }
 
 
@@ -93,20 +95,16 @@ export function Dashboard() {
     const touchInside = useRef(false);
     const initials = user?.name?.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase() || 'U';
 
-    // The user's saved workflows, refreshed whenever Home comes back into view.
-    const [drafts, setDrafts] = useState<WorkflowRow[]>([]);
-    const [live, setLive] = useState<WorkflowRow[]>([]);
-    useFocusEffect(
-        useCallback(() => {
-            let alive = true;
-            workflowsApi.list().then((list) => {
-                if (!alive) return;
-                setDrafts(list.filter((w) => w.status !== 'active').map(toWorkflowRow));
-                setLive(list.filter((w) => w.status === 'active').map(toWorkflowRow));
-            }).catch(() => toast.error('Could not load workflows'));
-            return () => { alive = false; };
-        }, [toast])
-    );
+    const queryClient = useQueryClient();
+    const workflowQueryKey = queryKeys.workflows(user?.id);
+    const workflowQuery = useQuery({ queryKey: workflowQueryKey, queryFn: () => workflowsApi.list(), enabled: Boolean(user?.id) });
+    useEffect(() => { if (workflowQuery.error) toast.error('Could not load workflows'); }, [workflowQuery.error, toast]);
+    const workflows = workflowQuery.data ?? [];
+    const drafts = workflows.filter((workflow) => workflow.status !== 'active').map(toWorkflowRow);
+    const live = workflows.filter((workflow) => workflow.status === 'active').map(toWorkflowRow);
+    useFocusEffect(useCallback(() => {
+        void queryClient.refetchQueries({ queryKey: workflowQueryKey, stale: true });
+    }, [queryClient, workflowQueryKey]));
 
     const blurInputs = () => {
         if (touchInside.current) { touchInside.current = false; return; }
@@ -121,7 +119,17 @@ export function Dashboard() {
             { label: 'View history', icon: 'lucide:history', onPress: () => router.push('/history') },
             { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => Alert.alert('Delete workflow?', `“${workflow.name}” and its run history will be removed. This can’t be undone.`, [
                 { text: 'Cancel', style: 'cancel' },
-                { text: 'Delete', style: 'destructive', onPress: () => void workflowsApi.remove(workflow.id).then(() => { toast.success('Workflow deleted'); setDrafts((items) => items.filter((item) => item.id !== workflow.id)); setLive((items) => items.filter((item) => item.id !== workflow.id)); }).catch(() => toast.error('Could not delete workflow')) },
+                { text: 'Delete', style: 'destructive', onPress: () => {
+                    const previous = queryClient.getQueryData<Workflow[]>(workflowQueryKey);
+                    queryClient.setQueryData<Workflow[]>(workflowQueryKey, (items) => items?.filter((item) => item.id !== workflow.id));
+                    void workflowsApi.remove(workflow.id).then(() => {
+                        toast.success('Workflow deleted');
+                        if (workflow.folderId) {
+                            void queryClient.invalidateQueries({ queryKey: queryKeys.folderWorkflows(user?.id, workflow.folderId) });
+                            void queryClient.invalidateQueries({ queryKey: queryKeys.folders(user?.id) });
+                        }
+                    }).catch(() => { queryClient.setQueryData(workflowQueryKey, previous); toast.error('Could not delete workflow'); }).finally(() => { void queryClient.invalidateQueries({ queryKey: workflowQueryKey }); });
+                } },
             ]) },
         ],
     });

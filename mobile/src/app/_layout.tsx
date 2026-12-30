@@ -3,10 +3,12 @@ import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { AuthProvider, useAuth } from '@/auth/auth-context';
 import { ToastProvider } from '@/components/toast';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from '@/auth/query-client';
 
 export default function RootLayout() {
   return (
-    <AuthProvider><ToastProvider><StatusBar style="dark" /><Routes /></ToastProvider></AuthProvider>
+    <AuthProvider><QueryClientProvider client={queryClient}><ToastProvider><StatusBar style="dark" /><Routes /></ToastProvider></QueryClientProvider></AuthProvider>
   );
 }
 

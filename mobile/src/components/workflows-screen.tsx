@@ -7,9 +7,10 @@ import Svg, { Circle, ClipPath, Defs, FeGaussianBlur, Filter, G, LinearGradient,
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/auth/auth-context';
-import { foldersApi, workflowsApi } from '@/auth/auth-api';
-import { workflowAppIcons } from '@/auth/workflow-app-icons';
+import { foldersApi } from '@/auth/auth-api';
 import { useToast } from '@/components/toast';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryKeys } from '@/auth/query-client';
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
@@ -54,21 +55,53 @@ export function WorkflowsScreen() {
     searchRef.current?.blur(); Keyboard.dismiss(); setFocused(false);
   };
 
-  const [all, setAll] = useState<Folder[]>([]);
-  const [loading, setLoading] = useState(true);
-  const reload = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [folderRows, workflows] = await Promise.all([foldersApi.list(), workflowsApi.list()]);
-      setAll(folderRows.map((folder) => {
-        const items = workflows.filter((workflow) => workflow.folderId === folder.id);
-        const apps = items.flatMap((workflow) => workflowAppIcons(workflow)).filter((icon, index, icons) => icons.indexOf(icon) === index).slice(0, 2);
-        return { id: folder.id, name: folder.name, count: folder.workflowCount, owner: folder.teamId ? 'Team' : (user?.name || 'You'), ownerColor: folder.teamId ? '#2F54C8' : '#8A8A8A', apps, papers: folder.workflowCount > 2 ? ['red', 'yellow', 'white'] : ['white', 'white'], scope: folder.teamId ? 'team' : 'personal' };
-      }));
-    } catch { setAll([]); }
-    finally { setLoading(false); }
-  }, [user?.name]);
-  useFocusEffect(useCallback(() => { void reload(); }, [reload]));
+  const queryClient = useQueryClient();
+  const folderQueryKey = queryKeys.folders(user?.id);
+  const folderQuery = useQuery({ queryKey: folderQueryKey, queryFn: foldersApi.list, enabled: Boolean(user?.id) });
+  const folderRows = folderQuery.data ?? [];
+  const loading = folderQuery.isLoading;
+  useEffect(() => { if (folderQuery.error) toast.error('Could not load folders'); }, [folderQuery.error, toast]);
+  useFocusEffect(useCallback(() => { void queryClient.refetchQueries({ queryKey: folderQueryKey, stale: true }); }, [queryClient, folderQueryKey]));
+  const all = folderRows.map((folder) => ({ id: folder.id, name: folder.name, count: folder.workflowCount, owner: folder.teamId ? 'Team' : (user?.name || 'You'), ownerColor: folder.teamId ? '#2F54C8' : '#8A8A8A', apps: folder.previewIcons ?? [], papers: folder.workflowCount > 2 ? ['red', 'yellow', 'white'] : ['white', 'white'], scope: folder.teamId ? 'team' : 'personal' } as Folder));
+  const createFolder = useMutation({
+    mutationFn: foldersApi.create,
+    onMutate: async (name) => {
+      await queryClient.cancelQueries({ queryKey: folderQueryKey });
+      const previous = queryClient.getQueryData(folderQueryKey);
+      queryClient.setQueryData(folderQueryKey, (current: typeof folderRows | undefined) => [...(current ?? []), { id: `temp-${Date.now()}`, name, teamId: null, workflowCount: 0, previewIcons: [] }]);
+      return { previous };
+    },
+    onError: (_error, _name, context) => { queryClient.setQueryData(folderQueryKey, context?.previous); toast.error('Could not create folder'); },
+    onSuccess: () => toast.success('Folder created'),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: folderQueryKey }),
+  });
+  const renameFolder = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => foldersApi.rename(id, name),
+    onMutate: async ({ id, name }) => {
+      await queryClient.cancelQueries({ queryKey: folderQueryKey });
+      const previous = queryClient.getQueryData(folderQueryKey);
+      queryClient.setQueryData(folderQueryKey, (current: typeof folderRows | undefined) => current?.map((folder) => folder.id === id ? { ...folder, name } : folder));
+      return { previous };
+    },
+    onError: (_error, _variables, context) => { queryClient.setQueryData(folderQueryKey, context?.previous); toast.error('Could not rename folder'); },
+    onSuccess: () => toast.success('Folder renamed'),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: folderQueryKey }),
+  });
+  const deleteFolders = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => foldersApi.remove(id))),
+    onMutate: async (ids) => {
+      await queryClient.cancelQueries({ queryKey: folderQueryKey });
+      const previous = queryClient.getQueryData(folderQueryKey);
+      queryClient.setQueryData(folderQueryKey, (current: typeof folderRows | undefined) => current?.filter((folder) => !ids.includes(folder.id)));
+      return { previous, ids };
+    },
+    onError: (_error, _ids, context) => { queryClient.setQueryData(folderQueryKey, context?.previous); toast.error('Could not delete folder'); },
+    onSuccess: (_data, ids) => toast.success(`Deleted ${ids.length} ${ids.length === 1 ? 'folder' : 'folders'}`),
+    onSettled: (_data, _error, _ids, context) => {
+      for (const id of context?.ids ?? []) void queryClient.invalidateQueries({ queryKey: queryKeys.folderWorkflows(user?.id, id) });
+      void queryClient.invalidateQueries({ queryKey: folderQueryKey });
+    },
+  });
   const [scope, setScope] = useState<Scope | 'all'>('all');
   const [sheet, setSheet] = useState<'create' | 'filter' | 'actions' | 'rename' | 'delete' | 'info' | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -204,14 +237,14 @@ export function WorkflowsScreen() {
       <BottomNav blurTarget={blurTarget} initial="workflows" />
       {sheet === 'actions' && picked.length ? <ActionMenu items={menuItems} onClose={() => setSheet(null)} /> : null}
       {sheet === 'rename' && picked.length === 1 ? <CreateFolderModal action="Rename" existing={all.filter((f) => f.id !== picked[0].id).map((f) => f.name)} initial={picked[0].name}
-        onClose={() => setSheet(null)} onCreate={(name) => { void foldersApi.rename(picked[0].id, name).then(() => { toast.success('Folder renamed'); reload(); }).catch(() => toast.error('Could not rename folder')); clearSelection(); }} title="Rename folder" /> : null}
+        onClose={() => setSheet(null)} onCreate={(name) => { renameFolder.mutate({ id: picked[0].id, name }); clearSelection(); }} title="Rename folder" /> : null}
       {sheet === 'delete' && picked.length ? <ConfirmModal action="Delete" onClose={() => setSheet(null)}
-        onConfirm={() => { const ids = picked.map((f) => f.id); void Promise.all(ids.map((id) => foldersApi.remove(id))).then(() => { toast.success(`Deleted ${ids.length} ${ids.length === 1 ? 'folder' : 'folders'}`); reload(); }).catch(() => toast.error('Could not delete folder')); clearSelection(); }}
+        onConfirm={() => { deleteFolders.mutate(picked.map((folder) => folder.id)); clearSelection(); }}
         message={picked.length === 1 ? `All ${picked[0].count} workflows in “${picked[0].name}” will be deleted. Any running workflows will pause first. This can’t be undone.` : `All workflows in these ${picked.length} folders will be deleted. Any running workflows will pause first. This can’t be undone.`}
         title={picked.length === 1 ? 'Delete folder?' : `Delete ${picked.length} folders?`} /> : null}
       {sheet === 'info' && picked.length === 1 ? <InfoDrawer folder={picked[0]} onClose={() => setSheet(null)} onRename={() => setSheet('rename')} onShare={() => share(picked)} /> : null}
       {sheet === 'create' ? <CreateFolderModal existing={all.map((f) => f.name)} onClose={() => setSheet(null)} onCreate={(name) => {
-        void foldersApi.create(name).then(() => { toast.success('Folder created'); reload(); }).catch(() => toast.error('Could not create folder'));
+        createFolder.mutate(name);
         if (scope !== 'all' && scope !== 'personal') setScope('all');
         setSearch('');
       }} /> : null}

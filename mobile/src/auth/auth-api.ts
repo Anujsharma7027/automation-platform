@@ -243,13 +243,15 @@ type WorkflowBody = {
   canvas?: { nodes: unknown[]; steps: Record<string, unknown> };
 };
 
-export type FolderRecord = { id: string; name: string; teamId: string | null; workflowCount: number };
+export type FolderRecord = { id: string; name: string; teamId: string | null; workflowCount: number; previewIcons?: `${string}:${string}`[] };
+export type FolderWorkflowPage = { workflows: Workflow[]; nextCursor: string | null };
 export const foldersApi = {
   list: () => api<FolderRecord[]>('/folders', {}, true),
   create: (name: string) => api<FolderRecord>('/folders', { method: 'POST', body: JSON.stringify({ name }) }, true),
   rename: (id: string, name: string) => api<FolderRecord>(`/folders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }, true),
   remove: (id: string) => api<{ id: string; deleted: true; workflowsDeleted: number }>(`/folders/${encodeURIComponent(id)}`, { method: 'DELETE' }, true),
   move: (workflowIds: string[], folderId: string | null) => api<{ moved: number; folderId: string | null }>('/folders/move', { method: 'POST', body: JSON.stringify({ workflowIds, folderId }) }, true),
+  workflows: (folderId: string, before?: string, limit = 30) => api<FolderWorkflowPage>(`/workflows/folder/${encodeURIComponent(folderId)}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`, {}, true),
 };
 
 const clean = (step: WorkflowStepConfig): WorkflowStepConfig => ({

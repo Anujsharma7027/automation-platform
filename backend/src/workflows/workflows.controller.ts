@@ -27,6 +27,12 @@ export class WorkflowsController {
     return this.workflows.create(user.userId, dto);
   }
 
+  @Get('folder/:folderId')
+  listFolder(@CurrentUser() user: AuthenticatedRequestUser, @Param('folderId') folderId: string,
+    @Query('before') before?: string, @Query('limit') limit?: string) {
+    return this.workflows.listFolder(user.userId, folderId, before, limit ? Number(limit) : 30);
+  }
+
   @Post(':id/duplicate')
   @HttpCode(201)
   duplicate(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {

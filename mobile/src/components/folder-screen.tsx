@@ -1,21 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, BackHandler, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, BackHandler, Easing, Keyboard, KeyboardAvoidingView, Modal, NativeScrollEvent, NativeSyntheticEvent, PanResponder, Platform, Pressable, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { Image } from 'expo-image';
 import { BlurTargetView, BlurView } from 'expo-blur';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { useAuth } from '@/auth/auth-context';
 import { useToast } from '@/components/toast';
-import { foldersApi, workflowsApi, type FolderRecord, type Workflow } from '@/auth/auth-api';
+import { InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { foldersApi, workflowsApi, type FolderRecord, type FolderWorkflowPage, type Workflow } from '@/auth/auth-api';
 import { workflowAppIcons, workflowSummary } from '@/auth/workflow-app-icons';
+import { queryKeys } from '@/auth/query-client';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
 
 export type Icon = `${string}:${string}`;
 type Status = 'live' | 'draft' | 'stopped' | 'error';
-export type WorkflowRow = { id: string; name: string; icons: Icon[]; status: Status; meta: string; runs?: string; owner: string };
+export type WorkflowRow = { id: string; name: string; folderId: string | null; icons: Icon[]; status: Status; meta: string; runs?: string; owner: string };
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -30,7 +32,7 @@ const APP_NAMES: Record<string, string> = {
 };
 const fromWorkflow = (w: Workflow): WorkflowRow => {
   const icons = workflowAppIcons(w);
-  return { id: w.id, name: w.name, icons, owner: 'You', ...workflowSummary(w) };
+  return { id: w.id, name: w.name, folderId: w.folderId, icons, owner: 'You', ...workflowSummary(w) };
 };
 
 type Filter = 'all' | Status;
@@ -56,17 +58,101 @@ export function FolderScreen() {
   const [avatarFailed, setAvatarFailed] = useState(false);
   const params = useLocalSearchParams<{ id: string; name?: string; apps?: string; count?: string }>();
   const folderName = params.name || 'Folder';
-  const [workflows, setWorkflows] = useState<WorkflowRow[]>([]);
-  const [folders, setFolders] = useState<FolderRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const reload = () => { setLoading(true); void Promise.all([workflowsApi.list(params.id), foldersApi.list()]).then(([items, allFolders]) => { setWorkflows(items.map(fromWorkflow)); setFolders(allFolders); }).catch(() => toast.error('Could not load workflows')).finally(() => setLoading(false)); };
-  useEffect(() => { reload(); }, [params.id]);
+  const queryClient = useQueryClient();
+  const workflowsQueryKey = queryKeys.folderWorkflows(user?.id, params.id);
+  const foldersQueryKey = queryKeys.folders(user?.id);
+  type FolderPages = InfiniteData<FolderWorkflowPage, string | undefined>;
+  const folderWorkflows = useInfiniteQuery({
+    queryKey: workflowsQueryKey,
+    queryFn: ({ pageParam }) => foldersApi.workflows(params.id, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled: Boolean(user?.id && params.id),
+  });
+  const folderQuery = useQuery({ queryKey: foldersQueryKey, queryFn: foldersApi.list, enabled: Boolean(user?.id) });
+  useEffect(() => {
+    if (folderWorkflows.error) toast.error('Could not load workflows');
+    if (folderQuery.error) toast.error('Could not load folders');
+  }, [folderWorkflows.error, folderQuery.error, toast]);
+  useFocusEffect(useCallback(() => {
+    void queryClient.refetchQueries({ queryKey: workflowsQueryKey, stale: true });
+    void queryClient.refetchQueries({ queryKey: foldersQueryKey, stale: true });
+  }, [queryClient, workflowsQueryKey, foldersQueryKey]));
+  const workflows = (folderWorkflows.data?.pages.flatMap((page) => page.workflows) ?? []).map(fromWorkflow);
+  const folders: FolderRecord[] = folderQuery.data ?? [];
+  const loading = folderWorkflows.isLoading;
   const [filter, setFilter] = useState<Filter>('all');
   const [menu, setMenu] = useState<{ items: MenuItem[]; anchor: Anchor } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selecting = selected.size > 0;
+  const renameWorkflow = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => workflowsApi.update(id, { name }),
+    onMutate: async ({ id, name }) => {
+      await queryClient.cancelQueries({ queryKey: workflowsQueryKey });
+      const previous = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.map((workflow) => workflow.id === id ? { ...workflow, name } : workflow) })) }));
+      return { previous };
+    },
+    onError: (_error, _variables, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previous); toast.error('Could not rename workflow'); },
+    onSuccess: () => toast.success('Workflow renamed'),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workflowsQueryKey }),
+  });
+  const deleteWorkflows = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => workflowsApi.remove(id))),
+    onMutate: async (ids) => {
+      await Promise.all([queryClient.cancelQueries({ queryKey: workflowsQueryKey }), queryClient.cancelQueries({ queryKey: foldersQueryKey })]);
+      const previousWorkflows = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const previousFolders = queryClient.getQueryData<FolderRecord[]>(foldersQueryKey);
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.filter((workflow) => !ids.includes(workflow.id)) })) }));
+      queryClient.setQueryData<FolderRecord[]>(foldersQueryKey, (current) => current?.map((folder) => folder.id === params.id ? { ...folder, workflowCount: Math.max(0, folder.workflowCount - ids.length) } : folder));
+      return { previousWorkflows, previousFolders };
+    },
+    onError: (_error, _ids, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previousWorkflows); queryClient.setQueryData(foldersQueryKey, context?.previousFolders); toast.error('Could not delete workflow'); },
+    onSuccess: (_data, ids) => toast.success(`Deleted ${ids.length} ${ids.length === 1 ? 'workflow' : 'workflows'}`),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: workflowsQueryKey }); void queryClient.invalidateQueries({ queryKey: foldersQueryKey }); },
+  });
+  const moveWorkflows = useMutation({
+    mutationFn: ({ ids, folderId }: { ids: string[]; folderId: string | null }) => foldersApi.move(ids, folderId),
+    onMutate: async ({ ids, folderId }) => {
+      await Promise.all([queryClient.cancelQueries({ queryKey: workflowsQueryKey }), queryClient.cancelQueries({ queryKey: foldersQueryKey })]);
+      const previousWorkflows = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const previousFolders = queryClient.getQueryData<FolderRecord[]>(foldersQueryKey);
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.filter((workflow) => !ids.includes(workflow.id)) })) }));
+      queryClient.setQueryData<FolderRecord[]>(foldersQueryKey, (current) => current?.map((folder) => folder.id === params.id ? { ...folder, workflowCount: Math.max(0, folder.workflowCount - ids.length) } : folderId && folder.id === folderId ? { ...folder, workflowCount: folder.workflowCount + ids.length } : folder));
+      return { previousWorkflows, previousFolders, folderId };
+    },
+    onError: (_error, _variables, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previousWorkflows); queryClient.setQueryData(foldersQueryKey, context?.previousFolders); toast.error('Could not move workflows'); },
+    onSuccess: (_data, variables) => toast.success(`Moved ${variables.ids.length} ${variables.ids.length === 1 ? 'workflow' : 'workflows'}`),
+    onSettled: (_data, _error, variables) => {
+      void queryClient.invalidateQueries({ queryKey: workflowsQueryKey });
+      if (variables?.folderId) void queryClient.invalidateQueries({ queryKey: queryKeys.folderWorkflows(user?.id, variables.folderId) });
+      void queryClient.invalidateQueries({ queryKey: foldersQueryKey });
+    },
+  });
+  const duplicateWorkflows = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => workflowsApi.duplicate(id))),
+    onMutate: async (ids) => {
+      await Promise.all([queryClient.cancelQueries({ queryKey: workflowsQueryKey }), queryClient.cancelQueries({ queryKey: foldersQueryKey })]);
+      const previousWorkflows = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const previousFolders = queryClient.getQueryData<FolderRecord[]>(foldersQueryKey);
+      const current = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const source = current?.pages.flatMap((page) => page.workflows).filter((workflow) => ids.includes(workflow.id)) ?? [];
+      const now = new Date().toISOString();
+      const optimistic = source.map((workflow) => ({ ...workflow, id: `temp-${workflow.id}`, name: `${workflow.name} copy`, status: 'draft' as const, statusReason: null, lastRunAt: null, createdAt: now, updatedAt: now }));
+      if (current && optimistic.length) queryClient.setQueryData<FolderPages>(workflowsQueryKey, { ...current, pages: [{ ...current.pages[0], workflows: [...optimistic, ...current.pages[0].workflows] }, ...current.pages.slice(1)] });
+      queryClient.setQueryData<FolderRecord[]>(foldersQueryKey, (items) => items?.map((folder) => folder.id === params.id ? { ...folder, workflowCount: folder.workflowCount + optimistic.length } : folder));
+      return { previousWorkflows, previousFolders, ids };
+    },
+    onSuccess: (copies, _ids, context) => {
+      const replacements = new Map(copies.map((copy, index) => [`temp-${context?.ids[index]}`, copy]));
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.map((workflow) => replacements.get(workflow.id) ?? workflow) })) }));
+      toast.success(`Duplicated ${copies.length} ${copies.length === 1 ? 'workflow' : 'workflows'} as drafts`);
+    },
+    onError: (_error, _ids, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previousWorkflows); queryClient.setQueryData(foldersQueryKey, context?.previousFolders); toast.error('Could not duplicate workflows'); },
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: workflowsQueryKey }); void queryClient.invalidateQueries({ queryKey: foldersQueryKey }); },
+  });
   const [search, setSearch] = useState('');
   const [focused, setFocused] = useState(false);
   const searchRef = useRef<TextInput>(null);
@@ -95,7 +181,13 @@ export function FolderScreen() {
 
   const topPad = Math.max(insets.top, 16);
   const scrollY = useRef(new Animated.Value(0)).current;
-  const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE });
+  const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+    useNativeDriver: NATIVE,
+    listener: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      if (contentOffset.y + layoutMeasurement.height >= contentSize.height - 400 && folderWorkflows.hasNextPage && !folderWorkflows.isFetchingNextPage) void folderWorkflows.fetchNextPage();
+    },
+  });
   const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
   const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
   const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
@@ -114,11 +206,7 @@ export function FolderScreen() {
   const plural = (n: number) => `${n} ${n === 1 ? 'workflow' : 'workflows'}`;
   const nameOf = (ids: string[]) => (ids.length === 1 ? `“${workflows.find((workflow) => workflow.id === ids[0])?.name ?? 'Workflow'}”` : plural(ids.length));
 
-  const duplicate = (ids: string[]) => {
-    void Promise.all(ids.map((id) => workflowsApi.duplicate(id))).then((copies) => {
-      toast.success(`Duplicated ${plural(copies.length)} as drafts`); reload();
-    }).catch(() => toast.error('Could not duplicate workflows'));
-  };
+  const duplicate = (ids: string[]) => duplicateWorkflows.mutate(ids);
   const exportWorkflows = (ids: string[]) => {
     const list = workflows.filter((workflow) => ids.includes(workflow.id)).map(({ name, icons, status }) => ({ name, apps: icons.map((i) => APP_NAMES[i] ?? i), status }));
     void Share.share({ message: JSON.stringify({ folder: folderName, workflows: list }, null, 2) }).catch(() => undefined);
@@ -176,7 +264,7 @@ export function FolderScreen() {
               {shown.map((workflow) => <WorkflowCard key={workflow.id} onLongPress={() => { blurSearch(); toggle(workflow.id); }}
                 onMore={(x, y, w, h) => openRowMenu(workflow, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(workflow.id) : router.push({ pathname: '/canvas', params: { workflowId: workflow.id } }))}
                 selected={selected.has(workflow.id)} selecting={selecting} workflow={workflow} />)}
-            </View> : loading ? <View style={styles.empty}><Text style={styles.emptyText}>Loading workflows…</Text></View> : <View style={styles.empty}>
+            </View> : loading ? <View style={styles.empty}><ActivityIndicator color={INK} /></View> : <View style={styles.empty}>
               <View style={styles.emptyIcon}><IconifyIcon color={INK} name={workflows.length ? 'lucide:search-x' : 'lucide:workflow'} size={22} /></View>
               <Text style={styles.emptyTitle}>{workflows.length ? 'No workflows match' : 'No workflows yet'}</Text>
               <Text style={styles.emptyText}>{workflows.length ? 'Try another name, app or filter.' : 'Create your first workflow to automate work in this folder.'}</Text>
@@ -184,6 +272,7 @@ export function FolderScreen() {
                 <Text style={styles.emptyBtnText}>{workflows.length ? 'Clear filters' : 'Create workflow'}</Text>
               </Pressable>
             </View>}
+            {folderWorkflows.isFetchingNextPage ? <View style={{ paddingVertical: 18 }}><ActivityIndicator color={INK} /></View> : null}
           </View>
         </Animated.ScrollView>
       </BlurTargetView>
@@ -244,13 +333,13 @@ export function FolderScreen() {
       {menu ? <ContextMenu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} /> : null}
 
       {dialog?.kind === 'rename' ? <RenameModal initial={workflows.find((workflow) => workflow.id === dialog.ids[0])?.name ?? ''} onClose={() => setDialog(null)}
-        onSave={(name) => { const id = dialog.ids[0]; void workflowsApi.update(id, { name }).then(() => { toast.success('Workflow renamed'); reload(); }).catch(() => toast.error('Could not rename workflow')); setDialog(null); }} /> : null}
+        onSave={(name) => { renameWorkflow.mutate({ id: dialog.ids[0], name }); setDialog(null); }} /> : null}
       {dialog?.kind === 'delete' ? <ConfirmDialog action="Delete" onClose={() => setDialog(null)}
         message={`${nameOf(dialog.ids)} and ${dialog.ids.length === 1 ? 'its' : 'their'} run history will be removed. This can’t be undone.`}
-        onConfirm={() => { const ids = [...dialog.ids]; void Promise.all(ids.map((id) => workflowsApi.remove(id))).then(() => { toast.success(`Deleted ${plural(ids.length)}`); reload(); }).catch(() => toast.error('Could not delete workflow')); clear(); }} title={dialog.ids.length === 1 ? 'Delete workflow?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
+        onConfirm={() => { deleteWorkflows.mutate([...dialog.ids]); clear(); }} title={dialog.ids.length === 1 ? 'Delete workflow?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
       {dialog?.kind === 'move' ? <PickerDrawer action="Move" onClose={() => setDialog(null)} subtitle={`Move ${nameOf(dialog.ids)} to another folder.`} title="Move to folder"
         options={[{ key: '__unorganized', label: 'Unorganized', icon: 'lucide:inbox' as Icon }, ...folders.filter((f) => f.id !== params.id).map((f) => ({ key: f.id, label: f.name, icon: 'lucide:folder' as Icon }))]}
-        onConfirm={(to) => { const ids = [...dialog.ids]; void foldersApi.move(ids, to === '__unorganized' ? null : to).then(() => { toast.success(`Moved ${plural(ids.length)}`); reload(); clear(); }).catch(() => toast.error('Could not move workflows')); }} /> : null}
+        onConfirm={(to) => { moveWorkflows.mutate({ ids: [...dialog.ids], folderId: to === '__unorganized' ? null : to }); clear(); }} /> : null}
     </View>
   );
 }
