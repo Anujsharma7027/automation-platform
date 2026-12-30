@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/toast';
 import {
   Animated,
+  ActivityIndicator,
   Alert,
   BackHandler,
   Keyboard,
@@ -27,7 +28,7 @@ import { AiChatDrawer } from '@/components/ai-chat-drawer';
 import { AiMark } from '@/components/ai-mark';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { PickerDrawer, type PickOption } from '@/components/folder-screen';
-import { ApiError, Workflow, foldersApi, workflowsApi, WorkflowStepConfig } from '@/auth/auth-api';
+import { ApiError, IntegrationApp, integrationsApi, Workflow, foldersApi, workflowsApi, WorkflowStepConfig } from '@/auth/auth-api';
 import { MappingSource, StepConfigDrawer, StepDraft } from '@/components/automation/step-config-drawer';
 import { useStepIssues } from '@/components/automation/step-status';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -308,14 +309,24 @@ function Drawer({
   onClose,
   onPick,
   title,
+  role,
 }: {
   anim: Animated.Value;
   onClose: () => void;
   onPick: (a: AppDef) => void;
   title: string;
+  role: 'trigger' | 'action';
 }) {
   const [query, setQuery] = useState('');
-  const filtered = APPS.filter((a) =>
+  const catalog = useQuery({ queryKey: ['integrations', 'catalog'], queryFn: integrationsApi.catalog });
+  const available = useMemo(() => (catalog.data ?? []).filter((item) => (role === 'trigger' ? item.triggers : item.actions).length > 0).map((item) => {
+    const design = APPS.find((candidate) => candidate.id === item.key);
+    const firstOperation = role === 'trigger' ? item.triggers[0] : item.actions[0];
+    return design ? { ...design, label: item.name, subtitle: firstOperation?.name ?? design.subtitle, icon: (item.icon || design.icon) as AppDef['icon'], category: item.category || design.category } : {
+      id: item.key, label: item.name, subtitle: firstOperation?.name ?? '', icon: (item.icon || 'lucide:app-window') as AppDef['icon'], bg: '#F3F3F1', accent: '#2F6BEA', category: item.category,
+    };
+  }), [catalog.data, role]);
+  const filtered = available.filter((a) =>
     `${a.label} ${a.category} ${a.subtitle}`.toLowerCase().includes(query.trim().toLowerCase())
   );
   const { height: screenHeight } = useWindowDimensions();
@@ -439,7 +450,8 @@ function Drawer({
               </Text>
             </Pressable>
           ))}
-          {!filtered.length ? <Text style={styles.empty}>No apps match “{query}”.</Text> : null}
+          {catalog.isLoading ? <ActivityIndicator color="#141518" style={{ marginTop: 24 }} /> : null}
+          {!catalog.isLoading && !filtered.length ? <Text style={styles.empty}>{catalog.isError ? 'Configured apps could not be loaded.' : query ? `No apps match “${query}”.` : `No configured ${role === 'trigger' ? 'triggers' : 'actions'} are available.`}</Text> : null}
         </ScrollView>
       </Animated.View>
     </View>
@@ -1347,6 +1359,9 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
 
   const drawerTitle =
     target?.mode === 'insert' ? 'Insert a step' : target?.parent ? 'Add next step' : 'Choose a trigger';
+  const drawerRole = editingConfigNode
+    ? nodes.find((node) => node.key === editingConfigNode)?.parent ? 'action' : 'trigger'
+    : target?.parent ? 'action' : 'trigger';
 
   return (
     <View style={styles.safe}>
@@ -1736,7 +1751,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
         ) : null}
 
         {target ? (
-          <Drawer anim={drawerAnim} onClose={closeDrawer} onPick={pick} title={drawerTitle} />
+          <Drawer anim={drawerAnim} onClose={closeDrawer} onPick={pick} role={drawerRole} title={drawerTitle} />
         ) : null}
         {folderPickerOpen ? <PickerDrawer action="Save" onClose={() => folderPickerHandler?.()} onConfirm={(folderId) => folderPickerHandler?.(folderId)}
           options={folderPickerOptions} subtitle="Choose a folder for this workflow." title="Save workflow to" /> : null}
