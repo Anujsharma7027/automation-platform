@@ -1078,7 +1078,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
   const renameWorkflow = (value: string) => setName(value);
 
   // Back from the canvas always lands on the home page.
-  const leave = () => router.dismissTo('/dashboard');
+  const leave = () => (router.canGoBack() ? router.back() : router.dismissTo('/dashboard'));
   const goBack = () => (dirty ? setDialog('leave') : leave());
 
   // Android back asks before discarding changes (open drawers handle back first).

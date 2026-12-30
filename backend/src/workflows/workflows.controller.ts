@@ -27,6 +27,12 @@ export class WorkflowsController {
     return this.workflows.create(user.userId, dto);
   }
 
+  @Post(':id/duplicate')
+  @HttpCode(201)
+  duplicate(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {
+    return this.workflows.duplicate(user.userId, id);
+  }
+
   @Get(':id')
   get(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {
     return this.workflows.get(user.userId, id);

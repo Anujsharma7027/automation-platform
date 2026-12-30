@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { useAuth } from '@/auth/auth-context';
+import { useToast } from '@/components/toast';
 import { foldersApi, workflowsApi, type FolderRecord, type Workflow } from '@/auth/auth-api';
 import { workflowAppIcons, workflowSummary } from '@/auth/workflow-app-icons';
 import { IconifyIcon } from '@/components/iconify-icon';
@@ -14,7 +15,7 @@ import { Fonts } from '@/constants/theme';
 
 export type Icon = `${string}:${string}`;
 type Status = 'live' | 'draft' | 'stopped' | 'error';
-export type Zap = { id: string; name: string; icons: Icon[]; status: Status; meta: string; runs?: string; owner: string };
+export type WorkflowRow = { id: string; name: string; icons: Icon[]; status: Status; meta: string; runs?: string; owner: string };
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -27,14 +28,14 @@ const APP_NAMES: Record<string, string> = {
   'logos:google-gmail': 'Gmail', 'logos:slack-icon': 'Slack', 'logos:discord-icon': 'Discord', 'logos:notion-icon': 'Notion', 'logos:airtable': 'Airtable',
   'logos:google-calendar': 'Calendar', 'thesvg-color:google-drive-2026': 'Drive', 'logos:github-icon': 'GitHub', 'logos:webhooks': 'Webhooks', 'logos:openai-icon': 'ChatGPT',
 };
-const fromWorkflow = (w: Workflow): Zap => {
+const fromWorkflow = (w: Workflow): WorkflowRow => {
   const icons = workflowAppIcons(w);
   return { id: w.id, name: w.name, icons, owner: 'You', ...workflowSummary(w) };
 };
 
 type Filter = 'all' | Status;
 const FILTERS: { key: Filter; label: string; icon: Icon }[] = [
-  { key: 'all', label: 'All zaps', icon: 'lucide:layout-list' },
+  { key: 'all', label: 'All workflows', icon: 'lucide:layout-list' },
   { key: 'live', label: 'Live', icon: 'lucide:radio' },
   { key: 'draft', label: 'Drafts', icon: 'lucide:pencil-line' },
   { key: 'stopped', label: 'Stopped', icon: 'lucide:circle-pause' },
@@ -48,23 +49,23 @@ export type Anchor = { top?: number; bottom?: number; right: number };
 type Dialog = { kind: 'rename' | 'delete' | 'move'; ids: string[] } | null;
 
 export function FolderScreen() {
+  const toast = useToast();
   const insets = useSafeAreaInsets();
   const { height: screenH, width: screenW } = useWindowDimensions();
   const { user } = useAuth();
   const [avatarFailed, setAvatarFailed] = useState(false);
   const params = useLocalSearchParams<{ id: string; name?: string; apps?: string; count?: string }>();
   const folderName = params.name || 'Folder';
-  const [zaps, setZaps] = useState<Zap[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowRow[]>([]);
   const [folders, setFolders] = useState<FolderRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const reload = () => { setLoading(true); void Promise.all([workflowsApi.list(params.id), foldersApi.list()]).then(([items, allFolders]) => { setZaps(items.map(fromWorkflow)); setFolders(allFolders); }).catch(() => setToast('Could not load workflows')).finally(() => setLoading(false)); };
+  const reload = () => { setLoading(true); void Promise.all([workflowsApi.list(params.id), foldersApi.list()]).then(([items, allFolders]) => { setWorkflows(items.map(fromWorkflow)); setFolders(allFolders); }).catch(() => toast.error('Could not load workflows')).finally(() => setLoading(false)); };
   useEffect(() => { reload(); }, [params.id]);
   const [filter, setFilter] = useState<Filter>('all');
   const [menu, setMenu] = useState<{ items: MenuItem[]; anchor: Anchor } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [toast, setToast] = useState<string | null>(null);
   const selecting = selected.size > 0;
   const [search, setSearch] = useState('');
   const [focused, setFocused] = useState(false);
@@ -86,11 +87,6 @@ export function FolderScreen() {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { router.dismissTo('/workflows'); return true; });
     return () => sub.remove();
   }, [selecting]);
-  useEffect(() => {
-    if (!toast) return;
-    const id = setTimeout(() => setToast(null), 2200);
-    return () => clearTimeout(id);
-  }, [toast]);
   const blurSearch = () => {
     if (touchInSearch.current) { touchInSearch.current = false; return; }
     if (!focused && !searchRef.current?.isFocused()) return;
@@ -106,42 +102,40 @@ export function FolderScreen() {
 
   const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
   const q = search.trim().toLowerCase();
-  const shown = useMemo(() => zaps
-    .filter((z) => filter === 'all' || z.status === filter)
-    .filter((z) => !q || z.name.toLowerCase().includes(q) || z.icons.some((a) => (APP_NAMES[a] ?? '').toLowerCase().includes(q))), [zaps, filter, q]);
-  const live = zaps.filter((z) => z.status === 'live').length;
-  const summary = `${zaps.length} ${zaps.length === 1 ? 'zap' : 'zaps'} · ${live} live`;
+  const shown = useMemo(() => workflows
+    .filter((workflow) => filter === 'all' || workflow.status === filter)
+    .filter((workflow) => !q || workflow.name.toLowerCase().includes(q) || workflow.icons.some((appIcon) => (APP_NAMES[appIcon] ?? '').toLowerCase().includes(q))), [workflows, filter, q]);
+  const live = workflows.filter((workflow) => workflow.status === 'live').length;
+  const summary = `${workflows.length} ${workflows.length === 1 ? 'workflow' : 'workflows'} · ${live} live`;
   const allSelected = shown.length > 0 && shown.every((z) => selected.has(z.id));
   const title = selecting ? `${selected.size} selected` : folderName;
   const clear = () => setSelected(new Set());
   const toggle = (id: string) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const plural = (n: number) => `${n} ${n === 1 ? 'zap' : 'zaps'}`;
-  const nameOf = (ids: string[]) => (ids.length === 1 ? `“${zaps.find((z) => z.id === ids[0])?.name ?? 'Zap'}”` : plural(ids.length));
+  const plural = (n: number) => `${n} ${n === 1 ? 'workflow' : 'workflows'}`;
+  const nameOf = (ids: string[]) => (ids.length === 1 ? `“${workflows.find((workflow) => workflow.id === ids[0])?.name ?? 'Workflow'}”` : plural(ids.length));
 
   const duplicate = (ids: string[]) => {
-    void workflowsApi.list().then(async (items) => {
-      const copies = items.filter((item) => ids.includes(item.id));
-      await Promise.all(copies.map((item) => workflowsApi.create({ name: `${item.name} copy`, folderId: item.folderId, trigger: item.trigger, steps: item.steps, canvas: item.canvas?.nodes && item.canvas.steps ? { nodes: item.canvas.nodes, steps: item.canvas.steps } : undefined, pollIntervalSeconds: item.pollIntervalSeconds })));
-      setToast(`Duplicated ${plural(copies.length)}`); reload();
-    }).catch(() => setToast('Could not duplicate workflows'));
+    void Promise.all(ids.map((id) => workflowsApi.duplicate(id))).then((copies) => {
+      toast.success(`Duplicated ${plural(copies.length)} as drafts`); reload();
+    }).catch(() => toast.error('Could not duplicate workflows'));
   };
-  const exportZaps = (ids: string[]) => {
-    const list = zaps.filter((z) => ids.includes(z.id)).map(({ name, icons, status }) => ({ name, apps: icons.map((i) => APP_NAMES[i] ?? i), status }));
-    void Share.share({ message: JSON.stringify({ folder: folderName, zaps: list }, null, 2) }).catch(() => undefined);
+  const exportWorkflows = (ids: string[]) => {
+    const list = workflows.filter((workflow) => ids.includes(workflow.id)).map(({ name, icons, status }) => ({ name, apps: icons.map((i) => APP_NAMES[i] ?? i), status }));
+    void Share.share({ message: JSON.stringify({ folder: folderName, workflows: list }, null, 2) }).catch(() => undefined);
     clear();
   };
-  const openRowMenu = (zap: Zap, anchor: Anchor) => setMenu({ anchor, items: [
-    { label: 'Rename', icon: 'lucide:pencil', onPress: () => setDialog({ kind: 'rename', ids: [zap.id] }) },
+  const openRowMenu = (workflow: WorkflowRow, anchor: Anchor) => setMenu({ anchor, items: [
+    { label: 'Rename', icon: 'lucide:pencil', onPress: () => setDialog({ kind: 'rename', ids: [workflow.id] }) },
     { label: 'View history', icon: 'lucide:history', onPress: () => router.push('/history') },
-    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => duplicate([zap.id]) },
-    { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids: [zap.id] }) },
-    { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids: [zap.id] }) },
+    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => duplicate([workflow.id]) },
+    { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids: [workflow.id] }) },
+    { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids: [workflow.id] }) },
   ] });
   const openBulkMenu = () => {
     const ids = [...selected];
     setMenu({ anchor: { top: topPad + 52, right: 16 }, items: [
       { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids }) },
-      { label: 'Export', icon: 'lucide:download', onPress: () => exportZaps(ids) },
+      { label: 'Export', icon: 'lucide:download', onPress: () => exportWorkflows(ids) },
       { label: `Delete ${plural(ids.length)}`, icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids }) },
     ] });
   };
@@ -165,8 +159,8 @@ export function FolderScreen() {
             <Pressable onPress={() => searchRef.current?.focus()} onPressIn={() => setFocused(true)}
               onTouchStart={() => { touchInSearch.current = true; setFocused(true); }} style={[styles.search, focused && styles.searchFocused]}>
               <IconifyIcon color={focused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
-              <TextInput accessibilityLabel="Search zaps" autoCorrect={false} cursorColor={INK} onBlur={() => setFocused(false)} onChangeText={setSearch}
-                onFocus={() => setFocused(true)} placeholder="Search zaps" placeholderTextColor="#9A9A9A" ref={searchRef} returnKeyType="search"
+              <TextInput accessibilityLabel="Search workflows" autoCorrect={false} cursorColor={INK} onBlur={() => setFocused(false)} onChangeText={setSearch}
+                onFocus={() => setFocused(true)} placeholder="Search workflows" placeholderTextColor="#9A9A9A" ref={searchRef} returnKeyType="search"
                 selectionColor={SELECTION} style={styles.searchInput} value={search} />
               {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
                 <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
@@ -174,20 +168,20 @@ export function FolderScreen() {
             </Pressable>
 
             <View style={styles.sectionHead}>
-              <Text style={styles.sectionTitle}>{filter === 'all' ? 'Zaps' : FILTERS.find((f) => f.key === filter)?.label}</Text>
-              <Text style={styles.sectionMeta}>{shown.length === zaps.length ? summary : `${shown.length} of ${zaps.length}`}</Text>
+              <Text style={styles.sectionTitle}>{filter === 'all' ? 'Workflows' : FILTERS.find((f) => f.key === filter)?.label}</Text>
+              <Text style={styles.sectionMeta}>{shown.length === workflows.length ? summary : `${shown.length} of ${workflows.length}`}</Text>
             </View>
 
             {shown.length ? <View style={styles.list}>
-              {shown.map((z) => <ZapCard key={z.id} onLongPress={() => { blurSearch(); toggle(z.id); }}
-                onMore={(x, y, w, h) => openRowMenu(z, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(z.id) : router.push({ pathname: '/canvas', params: { workflowId: z.id } }))}
-                selected={selected.has(z.id)} selecting={selecting} zap={z} />)}
+              {shown.map((workflow) => <WorkflowCard key={workflow.id} onLongPress={() => { blurSearch(); toggle(workflow.id); }}
+                onMore={(x, y, w, h) => openRowMenu(workflow, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(workflow.id) : router.push({ pathname: '/canvas', params: { workflowId: workflow.id } }))}
+                selected={selected.has(workflow.id)} selecting={selecting} workflow={workflow} />)}
             </View> : loading ? <View style={styles.empty}><Text style={styles.emptyText}>Loading workflows…</Text></View> : <View style={styles.empty}>
-              <View style={styles.emptyIcon}><IconifyIcon color={INK} name={zaps.length ? 'lucide:search-x' : 'lucide:zap'} size={22} /></View>
-              <Text style={styles.emptyTitle}>{zaps.length ? 'No zaps match' : 'No zaps yet'}</Text>
-              <Text style={styles.emptyText}>{zaps.length ? 'Try another name, app or filter.' : 'Create your first zap to automate work in this folder.'}</Text>
-              <Pressable onPress={() => (zaps.length ? (setSearch(''), setFilter('all')) : router.push('/canvas'))} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
-                <Text style={styles.emptyBtnText}>{zaps.length ? 'Clear filters' : 'Create zap'}</Text>
+              <View style={styles.emptyIcon}><IconifyIcon color={INK} name={workflows.length ? 'lucide:search-x' : 'lucide:workflow'} size={22} /></View>
+              <Text style={styles.emptyTitle}>{workflows.length ? 'No workflows match' : 'No workflows yet'}</Text>
+              <Text style={styles.emptyText}>{workflows.length ? 'Try another name, app or filter.' : 'Create your first workflow to automate work in this folder.'}</Text>
+              <Pressable onPress={() => (workflows.length ? (setSearch(''), setFilter('all')) : router.push('/canvas'))} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
+                <Text style={styles.emptyBtnText}>{workflows.length ? 'Clear filters' : 'Create workflow'}</Text>
               </Pressable>
             </View>}
           </View>
@@ -214,7 +208,7 @@ export function FolderScreen() {
           <Animated.View pointerEvents="box-none" style={[styles.barTitleWrap, { opacity: barFade, transform: [{ translateY: barTitleY }] }]}>
             <View pointerEvents="none" style={{ flex: 1 }}>
               <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
-              <Text numberOfLines={1} style={styles.barSub}>{selecting ? `of ${shown.length} zaps` : summary}</Text>
+              <Text numberOfLines={1} style={styles.barSub}>{selecting ? `of ${shown.length} workflows` : summary}</Text>
             </View>
           </Animated.View>
           {selecting ? <View style={styles.headerActions}>
@@ -231,7 +225,7 @@ export function FolderScreen() {
               <IconifyIcon color={INK} name="lucide:ellipsis" size={18} />
             </Pressable>
           </View> : <View style={styles.headerActions}>
-            <Pressable accessibilityLabel={filter === 'all' ? 'Filter zaps' : 'Filter zaps, 1 applied'} accessibilityRole="button" onPress={() => setFilterOpen(true)}
+            <Pressable accessibilityLabel={filter === 'all' ? 'Filter workflows' : 'Filter workflows, 1 applied'} accessibilityRole="button" onPress={() => setFilterOpen(true)}
               style={({ pressed }) => [styles.circle, filter !== 'all' && styles.circleOn, pressed && styles.pressed]}>
               <IconifyIcon color={INK} name="lucide:list-filter" size={18} />
               {filter !== 'all' ? <View pointerEvents="none" style={styles.filterDot} /> : null}
@@ -245,23 +239,18 @@ export function FolderScreen() {
         </View>
       </View>
 
-      {toast ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 16) + 12 }]}>
-        <IconifyIcon color="#FFFFFF" name="lucide:circle-check" size={16} />
-        <Text style={styles.toastText}>{toast}</Text>
-      </View> : null}
-
       {filterOpen ? <ContextMenu anchor={{ top: topPad + 52, right: 16 }} onClose={() => setFilterOpen(false)}
         items={FILTERS.map((f) => ({ label: f.label, icon: f.icon, onPress: () => setFilter(f.key) }))} checked={FILTERS.find((f) => f.key === filter)?.label} /> : null}
       {menu ? <ContextMenu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} /> : null}
 
-      {dialog?.kind === 'rename' ? <RenameModal initial={zaps.find((z) => z.id === dialog.ids[0])?.name ?? ''} onClose={() => setDialog(null)}
-        onSave={(name) => { const id = dialog.ids[0]; void workflowsApi.update(id, { name }).then(() => { setToast('Workflow renamed'); reload(); }).catch(() => setToast('Could not rename workflow')); setDialog(null); }} /> : null}
+      {dialog?.kind === 'rename' ? <RenameModal initial={workflows.find((workflow) => workflow.id === dialog.ids[0])?.name ?? ''} onClose={() => setDialog(null)}
+        onSave={(name) => { const id = dialog.ids[0]; void workflowsApi.update(id, { name }).then(() => { toast.success('Workflow renamed'); reload(); }).catch(() => toast.error('Could not rename workflow')); setDialog(null); }} /> : null}
       {dialog?.kind === 'delete' ? <ConfirmDialog action="Delete" onClose={() => setDialog(null)}
         message={`${nameOf(dialog.ids)} and ${dialog.ids.length === 1 ? 'its' : 'their'} run history will be removed. This can’t be undone.`}
-        onConfirm={() => { const ids = [...dialog.ids]; void Promise.all(ids.map((id) => workflowsApi.remove(id))).then(() => { setToast(`Deleted ${plural(ids.length)}`); reload(); }).catch(() => setToast('Could not delete workflow')); clear(); }} title={dialog.ids.length === 1 ? 'Delete workflow?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
+        onConfirm={() => { const ids = [...dialog.ids]; void Promise.all(ids.map((id) => workflowsApi.remove(id))).then(() => { toast.success(`Deleted ${plural(ids.length)}`); reload(); }).catch(() => toast.error('Could not delete workflow')); clear(); }} title={dialog.ids.length === 1 ? 'Delete workflow?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
       {dialog?.kind === 'move' ? <PickerDrawer action="Move" onClose={() => setDialog(null)} subtitle={`Move ${nameOf(dialog.ids)} to another folder.`} title="Move to folder"
         options={[{ key: '__unorganized', label: 'Unorganized', icon: 'lucide:inbox' as Icon }, ...folders.filter((f) => f.id !== params.id).map((f) => ({ key: f.id, label: f.name, icon: 'lucide:folder' as Icon }))]}
-        onConfirm={(to) => { const ids = [...dialog.ids]; void foldersApi.move(ids, to === '__unorganized' ? null : to).then(() => { setToast(`Moved ${plural(ids.length)}`); reload(); clear(); }).catch(() => setToast('Could not move workflows')); }} /> : null}
+        onConfirm={(to) => { const ids = [...dialog.ids]; void foldersApi.move(ids, to === '__unorganized' ? null : to).then(() => { toast.success(`Moved ${plural(ids.length)}`); reload(); clear(); }).catch(() => toast.error('Could not move workflows')); }} /> : null}
     </View>
   );
 }
@@ -275,33 +264,33 @@ function IconStack({ icons, size = 38 }: { icons: Icon[]; size?: number }) {
   </View>;
 }
 
-export function ZapCard({ zap, selecting, selected, onPress, onLongPress, onMore }: {
-  zap: Zap; selecting: boolean; selected: boolean; onPress: () => void; onLongPress: () => void; onMore: (x: number, y: number, w: number, h: number) => void;
+export function WorkflowCard({ workflow, selecting, selected, onPress, onLongPress, onMore }: {
+  workflow: WorkflowRow; selecting: boolean; selected: boolean; onPress: () => void; onLongPress: () => void; onMore: (x: number, y: number, w: number, h: number) => void;
 }) {
-  const live = zap.status === 'live';
+  const live = workflow.status === 'live';
   const more = useRef<View>(null);
   return (
-    <Pressable accessibilityHint={selecting ? undefined : 'Opens the zap editor. Long press to select.'} accessibilityLabel={`${zap.name}, ${live ? 'live' : zap.status}`}
+    <Pressable accessibilityHint={selecting ? undefined : 'Opens the workflow editor. Long press to select.'} accessibilityLabel={`${workflow.name}, ${live ? 'live' : workflow.status}`}
       accessibilityRole={selecting ? 'checkbox' : 'button'} accessibilityState={selecting ? { checked: selected } : undefined}
       delayLongPress={320} onLongPress={onLongPress} onPress={onPress}
       style={({ pressed }) => [styles.card, selected && styles.cardOn, pressed && !selected && styles.cardPressed]}>
-      <IconStack icons={zap.icons} />
+      <IconStack icons={workflow.icons} />
       <View style={styles.cardCopy}>
-        <Text numberOfLines={1} style={styles.cardName}>{zap.name}</Text>
+        <Text numberOfLines={1} style={styles.cardName}>{workflow.name}</Text>
         <View style={styles.cardMetaRow}>
           {live ? <>
             <View style={styles.liveDot} />
             <Text style={styles.cardLive}>Live</Text>
-            <Text numberOfLines={1} style={styles.cardMeta}> · {zap.meta}{zap.runs ? ` · ${zap.runs}` : ''}</Text>
+            <Text numberOfLines={1} style={styles.cardMeta}> · {workflow.meta}{workflow.runs ? ` · ${workflow.runs}` : ''}</Text>
           </> : <>
-            {zap.status === 'error' ? <View style={[styles.statusDot, { backgroundColor: '#D93D42' }]} /> : null}
-            <Text numberOfLines={1} style={[styles.cardMeta, zap.status === 'error' && { color: '#D93D42' }]}>{zap.meta}</Text>
+            {workflow.status === 'error' ? <View style={[styles.statusDot, { backgroundColor: '#D93D42' }]} /> : null}
+            <Text numberOfLines={1} style={[styles.cardMeta, workflow.status === 'error' && { color: '#D93D42' }]}>{workflow.meta}</Text>
           </>}
         </View>
       </View>
       {selecting
         ? <View style={[styles.check, selected && styles.checkOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={14} /> : null}</View>
-        : <Pressable accessibilityLabel={`More actions for ${zap.name}`} hitSlop={8} onPress={() => more.current?.measureInWindow((x, y, w, h) => onMore(x, y, w, h))}
+        : <Pressable accessibilityLabel={`More actions for ${workflow.name}`} hitSlop={8} onPress={() => more.current?.measureInWindow((x, y, w, h) => onMore(x, y, w, h))}
           ref={more} style={({ pressed }) => [styles.more, pressed && styles.morePressed]}>
           <IconifyIcon color="#6E6E73" name="lucide:ellipsis-vertical" size={17} />
         </Pressable>}
@@ -391,11 +380,11 @@ function RenameModal({ initial, onSave, onClose }: { initial: string; onSave: (n
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalWrap}>
       <Pressable accessibilityLabel="Close" onPress={close} style={StyleSheet.absoluteFill} />
       <Animated.View accessibilityViewIsModal style={[styles.modal, { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }]}>
-        <Text accessibilityRole="header" style={styles.modalTitle}>Rename zap</Text>
+        <Text accessibilityRole="header" style={styles.modalTitle}>Rename workflow</Text>
         <View style={[styles.nameField, focused && styles.nameFieldOn]}>
           <IconifyIcon color={focused ? INK : '#9A9A9A'} name="lucide:zap" size={18} />
-          <TextInput accessibilityLabel="Zap name" autoFocus cursorColor={INK} maxLength={60} onBlur={() => setFocused(false)} onChangeText={setName} onFocus={() => setFocused(true)}
-            onSubmitEditing={submit} placeholder="Zap name" placeholderTextColor="#9A9A9A" returnKeyType="done" selectTextOnFocus selectionColor={SELECTION} style={styles.nameInput} value={name} />
+          <TextInput accessibilityLabel="Workflow name" autoFocus cursorColor={INK} maxLength={120} onBlur={() => setFocused(false)} onChangeText={setName} onFocus={() => setFocused(true)}
+            onSubmitEditing={submit} placeholder="Workflow name" placeholderTextColor="#9A9A9A" returnKeyType="done" selectTextOnFocus selectionColor={SELECTION} style={styles.nameInput} value={name} />
         </View>
         <View style={styles.modalActions}>
           <Pressable accessibilityRole="button" onPress={close} style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
@@ -505,7 +494,7 @@ const styles = StyleSheet.create({
   card: { alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 20, borderWidth: 1.5, flexDirection: 'row', gap: 12, minHeight: 72, paddingLeft: 12, paddingRight: 8, paddingVertical: 12 },
   cardPressed: { backgroundColor: '#EFEFF1' },
   cardOn: { backgroundColor: '#EEF3FE', borderColor: '#CBDBFB' },
-  iconStack: { alignItems: 'center', flexDirection: 'row' },
+  iconStack: { alignItems: 'center', flexDirection: 'row', flexShrink: 0, width: 67 },
   appIcon: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: SURFACE, borderWidth: 2, justifyContent: 'center' },
   cardCopy: { flex: 1, minWidth: 0 },
   cardName: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },

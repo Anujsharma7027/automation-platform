@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
 import { foldersApi, workflowsApi } from '@/auth/auth-api';
 import { workflowAppIcons } from '@/auth/workflow-app-icons';
+import { useToast } from '@/components/toast';
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
@@ -33,6 +34,7 @@ const SCOPES: { key: Scope | 'all'; label: string; hint: string; icon: Icon }[] 
 
 
 export function WorkflowsScreen() {
+  const toast = useToast();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const { width } = useWindowDimensions();
@@ -202,14 +204,14 @@ export function WorkflowsScreen() {
       <BottomNav blurTarget={blurTarget} initial="workflows" />
       {sheet === 'actions' && picked.length ? <ActionMenu items={menuItems} onClose={() => setSheet(null)} /> : null}
       {sheet === 'rename' && picked.length === 1 ? <CreateFolderModal action="Rename" existing={all.filter((f) => f.id !== picked[0].id).map((f) => f.name)} initial={picked[0].name}
-        onClose={() => setSheet(null)} onCreate={(name) => { void foldersApi.rename(picked[0].id, name).then(() => reload()).catch(() => undefined); clearSelection(); }} title="Rename folder" /> : null}
+        onClose={() => setSheet(null)} onCreate={(name) => { void foldersApi.rename(picked[0].id, name).then(() => { toast.success('Folder renamed'); reload(); }).catch(() => toast.error('Could not rename folder')); clearSelection(); }} title="Rename folder" /> : null}
       {sheet === 'delete' && picked.length ? <ConfirmModal action="Delete" onClose={() => setSheet(null)}
-        onConfirm={() => { const ids = picked.map((f) => f.id); void Promise.all(ids.map((id) => foldersApi.remove(id))).then(() => reload()).catch(() => undefined); clearSelection(); }}
+        onConfirm={() => { const ids = picked.map((f) => f.id); void Promise.all(ids.map((id) => foldersApi.remove(id))).then(() => { toast.success(`Deleted ${ids.length} ${ids.length === 1 ? 'folder' : 'folders'}`); reload(); }).catch(() => toast.error('Could not delete folder')); clearSelection(); }}
         message={picked.length === 1 ? `All ${picked[0].count} workflows in “${picked[0].name}” will be deleted. Any running workflows will pause first. This can’t be undone.` : `All workflows in these ${picked.length} folders will be deleted. Any running workflows will pause first. This can’t be undone.`}
         title={picked.length === 1 ? 'Delete folder?' : `Delete ${picked.length} folders?`} /> : null}
       {sheet === 'info' && picked.length === 1 ? <InfoDrawer folder={picked[0]} onClose={() => setSheet(null)} onRename={() => setSheet('rename')} onShare={() => share(picked)} /> : null}
       {sheet === 'create' ? <CreateFolderModal existing={all.map((f) => f.name)} onClose={() => setSheet(null)} onCreate={(name) => {
-        void foldersApi.create(name).then(() => reload()).catch(() => undefined);
+        void foldersApi.create(name).then(() => { toast.success('Folder created'); reload(); }).catch(() => toast.error('Could not create folder'));
         if (scope !== 'all' && scope !== 'personal') setScope('all');
         setSearch('');
       }} /> : null}

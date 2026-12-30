@@ -260,6 +260,7 @@ export const workflowsApi = {
   list: (folderId?: string) => api<Workflow[]>(`/workflows${folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''}`, {}, true),
   get: (id: string) => api<Workflow>(`/workflows/${encodeURIComponent(id)}`, {}, true),
   create: (body: WorkflowBody) => api<Workflow>('/workflows', { method: 'POST', body: JSON.stringify({ ...body, trigger: body.trigger ? clean(body.trigger) : null, steps: body.steps.map(clean) }) }, true),
+  duplicate: (id: string) => api<Workflow>(`/workflows/${encodeURIComponent(id)}/duplicate`, { method: 'POST' }, true),
   update: (id: string, body: Partial<WorkflowBody>) => api<Workflow>(`/workflows/${id}`, {
     method: 'PATCH', body: JSON.stringify({ ...body, ...(body.trigger ? { trigger: clean(body.trigger) } : {}), ...(body.steps ? { steps: body.steps.map(clean) } : {}) }),
   }, true),

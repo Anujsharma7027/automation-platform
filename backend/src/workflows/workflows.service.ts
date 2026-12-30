@@ -45,6 +45,22 @@ export class WorkflowsService {
     return present(await this.findOwned(userId, id));
   }
 
+  async duplicate(userId: string, id: string) {
+    const source = await this.findOwned(userId, id);
+    const copy = await this.workflows.create({
+      userId: source.userId,
+      folderId: source.folderId ?? null,
+      name: `${source.name} copy`.slice(0, 120),
+      status: 'draft',
+      ...(source.trigger ? { trigger: toStep(source.trigger) } : {}),
+      steps: source.trigger ? source.steps.map(toStep) : [],
+      pollIntervalSeconds: source.pollIntervalSeconds,
+      revision: 1,
+      ...(source.canvas ? { canvas: structuredClone(source.canvas) } : {}),
+    });
+    return present(copy);
+  }
+
   async create(userId: string, dto: CreateWorkflowDto) {
     const folderId = await this.validateFolder(userId, dto.folderId);
     const steps = (dto.steps ?? []).map(toStep);

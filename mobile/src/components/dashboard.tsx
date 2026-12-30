@@ -1,5 +1,5 @@
 import { ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Alert, Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
@@ -10,8 +10,9 @@ import { useAuth } from '@/auth/auth-context';
 import { Workflow, workflowsApi } from '@/auth/auth-api';
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { AiPrompt } from '@/components/explore-screen';
-import { Anchor, ContextMenu, MenuItem, Zap, ZapCard } from '@/components/folder-screen';
+import { Anchor, ContextMenu, MenuItem, WorkflowRow, WorkflowCard } from '@/components/folder-screen';
 import { IconifyIcon } from '@/components/iconify-icon';
+import { useToast } from '@/components/toast';
 import { Template, TemplateCard } from '@/components/template-card';
 import { Fonts } from '@/constants/theme';
 import { useUnreadCount } from '@/components/notifications-store';
@@ -65,13 +66,14 @@ function TeamsArt({ width }: { width: number }) {
 }
 
 /** Maps saved workflows onto the folder screen's card model. */
-function toZap(workflow: Workflow): Zap {
+function toWorkflowRow(workflow: Workflow): WorkflowRow {
     return { id: workflow.id, name: workflow.name, icons: topApps(workflow), owner: 'You', ...workflowSummary(workflow) };
 }
 
 
 export function Dashboard() {
     const { user } = useAuth();
+    const toast = useToast();
     const unread = useUnreadCount();
     const [avatarFailed, setAvatarFailed] = useState(false);
     const insets = useSafeAreaInsets();
@@ -86,48 +88,46 @@ export function Dashboard() {
     const scrollY = useRef(new Animated.Value(0)).current;
     const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE });
     const barFade = scrollY.interpolate({ inputRange: [8, 36], outputRange: [0, 1], extrapolate: 'clamp' });
-    const [notice, setNotice] = useState('');
     const [menu, setMenu] = useState<{ items: MenuItem[]; anchor: Anchor } | null>(null);
     const aiRef = useRef<TextInput>(null);
     const touchInside = useRef(false);
     const initials = user?.name?.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase() || 'U';
 
     // The user's saved workflows, refreshed whenever Home comes back into view.
-    const [drafts, setDrafts] = useState<Zap[]>([]);
-    const [live, setLive] = useState<Zap[]>([]);
+    const [drafts, setDrafts] = useState<WorkflowRow[]>([]);
+    const [live, setLive] = useState<WorkflowRow[]>([]);
     useFocusEffect(
         useCallback(() => {
             let alive = true;
             workflowsApi.list().then((list) => {
                 if (!alive) return;
-                setDrafts(list.filter((w) => w.status !== 'active').map(toZap));
-                setLive(list.filter((w) => w.status === 'active').map(toZap));
-            }).catch(() => undefined);
+                setDrafts(list.filter((w) => w.status !== 'active').map(toWorkflowRow));
+                setLive(list.filter((w) => w.status === 'active').map(toWorkflowRow));
+            }).catch(() => toast.error('Could not load workflows'));
             return () => { alive = false; };
-        }, [])
+        }, [toast])
     );
-    useEffect(() => {
-        if (!notice) return;
-        const timer = setTimeout(() => setNotice(''), 2400);
-        return () => clearTimeout(timer);
-    }, [notice]);
 
     const blurInputs = () => {
         if (touchInside.current) { touchInside.current = false; return; }
         if (!aiRef.current?.isFocused()) return;
         aiRef.current.blur(); Keyboard.dismiss();
     };
-    const open = (zap: Zap) => router.push({ pathname: '/canvas', params: { workflowId: zap.id } });
-    const openMenu = (zap: Zap, x: number, y: number, w: number, h: number) => setMenu({
+    const open = (workflow: WorkflowRow) => router.push({ pathname: '/canvas', params: { workflowId: workflow.id } });
+    const openMenu = (workflow: WorkflowRow, x: number, y: number, w: number, h: number) => setMenu({
         anchor: y + h + 160 > window.height ? { bottom: window.height - y + 6, right: Math.max(16, width - (x + w)) } : { top: y + h + 6, right: Math.max(16, width - (x + w)) },
         items: [
-            { label: 'Open', icon: 'lucide:square-pen', onPress: () => open(zap) },
+            { label: 'Open', icon: 'lucide:square-pen', onPress: () => open(workflow) },
             { label: 'View history', icon: 'lucide:history', onPress: () => router.push('/history') },
+            { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => Alert.alert('Delete workflow?', `“${workflow.name}” and its run history will be removed. This can’t be undone.`, [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Delete', style: 'destructive', onPress: () => void workflowsApi.remove(workflow.id).then(() => { toast.success('Workflow deleted'); setDrafts((items) => items.filter((item) => item.id !== workflow.id)); setLive((items) => items.filter((item) => item.id !== workflow.id)); }).catch(() => toast.error('Could not delete workflow')) },
+            ]) },
         ],
     });
-    const list = (items: Zap[], empty: { icon: IconName; title: string; text: string }) => items.length
-        ? <View style={styles.list}>{items.slice(0, 4).map((zap) => <ZapCard key={zap.id} onLongPress={() => undefined}
-            onMore={(x, y, w, h) => openMenu(zap, x, y, w, h)} onPress={() => open(zap)} selected={false} selecting={false} zap={zap} />)}</View>
+    const list = (items: WorkflowRow[], empty: { icon: IconName; title: string; text: string }) => items.length
+        ? <View style={styles.list}>{items.slice(0, 4).map((workflow) => <WorkflowCard key={workflow.id} onLongPress={() => undefined}
+            onMore={(x, y, w, h) => openMenu(workflow, x, y, w, h)} onPress={() => open(workflow)} selected={false} selecting={false} workflow={workflow} />)}</View>
         : <View style={styles.empty}>
             <View style={styles.emptyIcon}><IconifyIcon color={INK} name={empty.icon} size={20} /></View>
             <View style={{ flex: 1 }}>
@@ -142,7 +142,7 @@ export function Dashboard() {
                 <Animated.ScrollView contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 10) + BOTTOM_NAV_SPACE - 2, paddingTop: topPad + 56 }}
                     keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" onScroll={onScroll} scrollEventThrottle={16} showsVerticalScrollIndicator={false}>
                     <View style={styles.content}>
-                        <AiPrompt inputRef={aiRef} minHeight={92} onSend={() => setNotice('AI workflow builder is on the way')} onTouchInside={() => { touchInside.current = true; }} />
+                        <AiPrompt inputRef={aiRef} minHeight={92} onSend={() => toast.show({ message: 'AI workflow builder is on the way', type: 'info' })} onTouchInside={() => { touchInside.current = true; }} />
 
                         <Pressable accessibilityHint="Opens Teams" accessibilityLabel="Teams" accessibilityRole="button" onPress={() => router.push('/teams')}
                             style={({ pressed }) => [styles.teams, pressed && styles.teamsPressed]}>
@@ -219,9 +219,6 @@ export function Dashboard() {
             </View>
 
             {menu ? <ContextMenu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} /> : null}
-            {notice ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 10) + BOTTOM_NAV_SPACE + 12 }]}>
-                <Text style={styles.toastText}>{notice}</Text>
-            </View> : null}
             <BottomNav blurTarget={blurTarget} />
         </View>
     );
@@ -261,7 +258,5 @@ const styles = StyleSheet.create({
     emptyTitle: { ...t, fontSize: 14.5, fontWeight: '600', letterSpacing: -0.2 },
     emptyText: { ...t, color: MUTED, fontSize: 12.5, marginTop: 3 },
 
-    toast: { alignSelf: 'center', backgroundColor: '#2A2B2F', borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, position: 'absolute' },
-    toastText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 13, fontWeight: '500' },
 
 });
