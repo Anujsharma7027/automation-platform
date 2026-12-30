@@ -26,6 +26,14 @@ const MUTED = '#8A8A8A';
 const NATIVE = Platform.OS !== 'web';
 // Android paints the selection with this color as-is, so keep it a soft tint instead of solid ink.
 const SELECTION = Platform.OS === 'android' ? 'rgba(47,107,234,0.26)' : INK;
+function folderPaperStyle(id: string, count: number, coverVariant?: 'white' | 'yellow'): Paper[] {
+  if (count > 2) return ['red', 'yellow', 'white'];
+  if (coverVariant) return coverVariant === 'yellow' ? ['white', 'yellow'] : ['white', 'white'];
+  // Folder ids are random, so this gives each new folder a stable, random-looking cover.
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+  return (hash >>> 0) % 2 ? ['white', 'yellow'] : ['white', 'white'];
+}
 const SCOPES: { key: Scope | 'all'; label: string; hint: string; icon: Icon }[] = [
   { key: 'all', label: 'All folders', hint: 'Everything you can access', icon: 'lucide:layout-grid' },
   { key: 'personal', label: 'Personal', hint: 'Folders you created', icon: 'lucide:user' },
@@ -62,17 +70,21 @@ export function WorkflowsScreen() {
   const loading = folderQuery.isLoading;
   useEffect(() => { if (folderQuery.error) toast.error('Could not load folders'); }, [folderQuery.error, toast]);
   useFocusEffect(useCallback(() => { void queryClient.refetchQueries({ queryKey: folderQueryKey, stale: true }); }, [queryClient, folderQueryKey]));
-  const all = folderRows.map((folder) => ({ id: folder.id, name: folder.name, count: folder.workflowCount, owner: folder.teamId ? 'Team' : (user?.name || 'You'), ownerColor: folder.teamId ? '#2F54C8' : '#8A8A8A', apps: folder.previewIcons ?? [], papers: folder.workflowCount > 2 ? ['red', 'yellow', 'white'] : ['white', 'white'], scope: folder.teamId ? 'team' : 'personal' } as Folder));
+  const all = folderRows.map((folder) => ({ id: folder.id, name: folder.name, count: folder.workflowCount, owner: folder.teamId ? 'Team' : (user?.name || 'You'), ownerColor: folder.teamId ? '#2F54C8' : '#8A8A8A', apps: folder.previewIcons ?? [], papers: folderPaperStyle(folder.id, folder.workflowCount, folder.coverVariant), scope: folder.teamId ? 'team' : 'personal' } as Folder));
   const createFolder = useMutation({
-    mutationFn: foldersApi.create,
-    onMutate: async (name) => {
+    mutationFn: ({ name, coverVariant }: { name: string; coverVariant: 'white' | 'yellow' }) => foldersApi.create(name, coverVariant),
+    onMutate: async ({ name, coverVariant }) => {
       await queryClient.cancelQueries({ queryKey: folderQueryKey });
       const previous = queryClient.getQueryData(folderQueryKey);
-      queryClient.setQueryData(folderQueryKey, (current: typeof folderRows | undefined) => [...(current ?? []), { id: `temp-${Date.now()}`, name, teamId: null, workflowCount: 0, previewIcons: [] }]);
-      return { previous };
+      const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      queryClient.setQueryData(folderQueryKey, (current: typeof folderRows | undefined) => [...(current ?? []), { id: tempId, name, teamId: null, workflowCount: 0, coverVariant, previewIcons: [] }]);
+      return { previous, tempId };
+    },
+    onSuccess: (created, _variables, context) => {
+      queryClient.setQueryData(folderQueryKey, (current: typeof folderRows | undefined) => current?.map((folder) => folder.id === context?.tempId ? created : folder));
+      toast.success('Folder created');
     },
     onError: (_error, _name, context) => { queryClient.setQueryData(folderQueryKey, context?.previous); toast.error('Could not create folder'); },
-    onSuccess: () => toast.success('Folder created'),
     onSettled: () => queryClient.invalidateQueries({ queryKey: folderQueryKey }),
   });
   const renameFolder = useMutation({
@@ -244,7 +256,7 @@ export function WorkflowsScreen() {
         title={picked.length === 1 ? 'Delete folder?' : `Delete ${picked.length} folders?`} /> : null}
       {sheet === 'info' && picked.length === 1 ? <InfoDrawer folder={picked[0]} onClose={() => setSheet(null)} onRename={() => setSheet('rename')} onShare={() => share(picked)} /> : null}
       {sheet === 'create' ? <CreateFolderModal existing={all.map((f) => f.name)} onClose={() => setSheet(null)} onCreate={(name) => {
-        createFolder.mutate(name);
+        createFolder.mutate({ name, coverVariant: Math.random() < 0.5 ? 'white' : 'yellow' });
         if (scope !== 'all' && scope !== 'personal') setScope('all');
         setSearch('');
       }} /> : null}

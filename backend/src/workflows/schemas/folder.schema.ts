@@ -8,6 +8,7 @@ export class Folder {
   @Prop({ required: true, trim: true, maxlength: 80 }) name!: string;
   @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true }) ownerId!: Types.ObjectId;
   @Prop({ type: Types.ObjectId, default: null, index: true }) teamId?: Types.ObjectId | null;
+  @Prop({ type: String, enum: ['white', 'yellow'], default: () => Math.random() < 0.5 ? 'white' : 'yellow' }) coverVariant!: 'white' | 'yellow';
   createdAt!: Date;
   updatedAt!: Date;
 }

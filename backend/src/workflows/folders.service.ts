@@ -18,7 +18,7 @@ export class FoldersService {
   async list(ownerId: string) {
     const owner = new Types.ObjectId(ownerId);
     const [folders, counts] = await Promise.all([
-      this.folders.find({ ownerId: owner, teamId: null }).sort({ name: 1 }).lean().exec(),
+      this.folders.find({ ownerId: owner, teamId: null }).sort({ createdAt: 1, _id: 1 }).lean().exec(),
       this.workflows.aggregate([{ $match: { userId: owner } }, { $group: { _id: '$folderId', count: { $sum: 1 } } }]).exec(),
     ]);
     const byId = new Map(counts.map((item) => [String(item._id), item.count]));
@@ -30,20 +30,20 @@ export class FoldersService {
       { $group: { _id: '$folderId', nodes: { $first: '$nodes' } } },
     ]).exec() : [];
     const previewById = new Map(previews.map((item) => [String(item._id), firstTwoIcons(item.nodes ?? [])]));
-    return folders.map((folder) => ({ id: String(folder._id), name: folder.name, teamId: null, workflowCount: byId.get(String(folder._id)) ?? 0, previewIcons: previewById.get(String(folder._id)) ?? [] }));
+    return folders.map((folder) => ({ id: String(folder._id), name: folder.name, teamId: null, coverVariant: folder.coverVariant, workflowCount: byId.get(String(folder._id)) ?? 0, previewIcons: previewById.get(String(folder._id)) ?? [] }));
   }
 
-  async create(ownerId: string, name: string) {
+  async create(ownerId: string, name: string, coverVariant?: 'white' | 'yellow') {
     const clean = this.cleanName(name);
-    const folder = await this.folders.create({ ownerId: new Types.ObjectId(ownerId), teamId: null, name: clean });
-    return { id: folder.id, name: folder.name, teamId: null, workflowCount: 0 };
+    const folder = await this.folders.create({ ownerId: new Types.ObjectId(ownerId), teamId: null, name: clean, ...(coverVariant ? { coverVariant } : {}) });
+    return { id: folder.id, name: folder.name, teamId: null, coverVariant: folder.coverVariant, workflowCount: 0 };
   }
 
   async rename(ownerId: string, id: string, name: string) {
     const folder = await this.findOwned(ownerId, id);
     folder.name = this.cleanName(name);
     await folder.save();
-    return { id: folder.id, name: folder.name, teamId: null };
+    return { id: folder.id, name: folder.name, teamId: null, coverVariant: folder.coverVariant };
   }
 
   async move(ownerId: string, workflowIds: string[], folderId: string | null) {
