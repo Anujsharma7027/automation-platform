@@ -8,6 +8,7 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { useAuth } from '@/auth/auth-context';
 import { foldersApi, workflowsApi, type FolderRecord, type Workflow } from '@/auth/auth-api';
+import { workflowAppIcons, workflowSummary } from '@/auth/workflow-app-icons';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
 
@@ -26,10 +27,9 @@ const APP_NAMES: Record<string, string> = {
   'logos:google-gmail': 'Gmail', 'logos:slack-icon': 'Slack', 'logos:discord-icon': 'Discord', 'logos:notion-icon': 'Notion', 'logos:airtable': 'Airtable',
   'logos:google-calendar': 'Calendar', 'thesvg-color:google-drive-2026': 'Drive', 'logos:github-icon': 'GitHub', 'logos:webhooks': 'Webhooks', 'logos:openai-icon': 'ChatGPT',
 };
-const APP_ICONS: Record<string, Icon> = { gmail: 'logos:google-gmail', slack: 'logos:slack-icon', discord: 'logos:discord-icon', notion: 'logos:notion-icon', airtable: 'logos:airtable', google_calendar: 'logos:google-calendar', google_drive: 'thesvg-color:google-drive-2026', github: 'logos:github-icon', openai: 'logos:openai-icon', google_sheets: 'thesvg-color:google-sheets-2026' };
 const fromWorkflow = (w: Workflow): Zap => {
-  const icons = [...new Set<Icon>([...(w.trigger && APP_ICONS[w.trigger.app] ? [APP_ICONS[w.trigger.app]] : []), ...w.steps.map((step) => APP_ICONS[step.app]).filter((icon): icon is Icon => Boolean(icon))])].slice(0, 2);
-  return { id: w.id, name: w.name, icons, status: w.status === 'active' ? 'live' : w.status === 'error' ? 'error' : w.status === 'paused' ? 'stopped' : 'draft', meta: w.status === 'active' ? 'Live' : w.status === 'error' ? (w.statusReason || 'Needs attention') : w.status === 'paused' ? 'Stopped' : 'Draft', owner: 'You' };
+  const icons = workflowAppIcons(w);
+  return { id: w.id, name: w.name, icons, owner: 'You', ...workflowSummary(w) };
 };
 
 type Filter = 'all' | Status;
@@ -180,7 +180,7 @@ export function FolderScreen() {
 
             {shown.length ? <View style={styles.list}>
               {shown.map((z) => <ZapCard key={z.id} onLongPress={() => { blurSearch(); toggle(z.id); }}
-                onMore={(x, y, w, h) => openRowMenu(z, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(z.id) : router.push('/canvas'))}
+                onMore={(x, y, w, h) => openRowMenu(z, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(z.id) : router.push({ pathname: '/canvas', params: { workflowId: z.id } }))}
                 selected={selected.has(z.id)} selecting={selecting} zap={z} />)}
             </View> : loading ? <View style={styles.empty}><Text style={styles.emptyText}>Loading workflows…</Text></View> : <View style={styles.empty}>
               <View style={styles.emptyIcon}><IconifyIcon color={INK} name={zaps.length ? 'lucide:search-x' : 'lucide:zap'} size={22} /></View>
@@ -292,7 +292,7 @@ export function ZapCard({ zap, selecting, selected, onPress, onLongPress, onMore
           {live ? <>
             <View style={styles.liveDot} />
             <Text style={styles.cardLive}>Live</Text>
-            <Text numberOfLines={1} style={styles.cardMeta}> · {zap.meta} · {zap.runs}</Text>
+            <Text numberOfLines={1} style={styles.cardMeta}> · {zap.meta}{zap.runs ? ` · ${zap.runs}` : ''}</Text>
           </> : <>
             {zap.status === 'error' ? <View style={[styles.statusDot, { backgroundColor: '#D93D42' }]} /> : null}
             <Text numberOfLines={1} style={[styles.cardMeta, zap.status === 'error' && { color: '#D93D42' }]}>{zap.meta}</Text>

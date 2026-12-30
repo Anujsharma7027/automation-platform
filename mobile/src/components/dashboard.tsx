@@ -15,6 +15,7 @@ import { IconifyIcon } from '@/components/iconify-icon';
 import { Template, TemplateCard } from '@/components/template-card';
 import { Fonts } from '@/constants/theme';
 import { useUnreadCount } from '@/components/notifications-store';
+import { workflowAppIcons, workflowSummary } from '@/auth/workflow-app-icons';
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -31,28 +32,10 @@ export const TEMPLATES: Template[] = [
     { id: 'support', title: 'Route support messages with AI to Linear, Notion, or your tracker', description: 'AI sorts every Slack request: urgent ones become Linear issues and alert on-call, ideas go to Notion, the rest is logged.', icons: ['logos:slack-icon', 'logos:openai-icon', 'logos:linear-icon', 'logos:google-gmail', 'logos:notion-icon', 'thesvg-color:google-sheets-2026'], tint: '#F3F0E8', used: '3841' },
 ];
 
-function editedAgo(iso: string) {
-    const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60_000));
-    if (minutes < 1) return 'Edited just now';
-    if (minutes < 60) return `Edited ${minutes} min ago`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return `Edited ${hours} hr ago`;
-    const days = Math.round(hours / 24);
-    return days === 1 ? 'Edited yesterday' : `Edited ${days} days ago`;
-}
-
 /** First two distinct apps along the flow, starting from the trigger. */
 export function topApps(workflow: Workflow): IconName[] {
-    const nodes = (workflow.canvas?.nodes ?? []) as { key: string; parent: string | null; icon?: IconName }[];
-    const ordered: typeof nodes = [];
-    const queue = nodes.filter((n) => !n.parent);
-    while (queue.length) {
-        const node = queue.shift()!;
-        ordered.push(node);
-        queue.push(...nodes.filter((n) => n.parent === node.key));
-    }
-    const icons = [...new Set(ordered.map((n) => n.icon).filter((icon): icon is IconName => Boolean(icon)))];
-    return icons.length ? icons.slice(0, 2) : ['lucide:workflow'];
+    const icons = workflowAppIcons(workflow);
+    return icons.length ? icons : ['lucide:workflow'];
 }
 
 function TeamsArt({ width }: { width: number }) {
@@ -83,13 +66,7 @@ function TeamsArt({ width }: { width: number }) {
 
 /** Maps saved workflows onto the folder screen's card model. */
 function toZap(workflow: Workflow): Zap {
-    const base = { id: workflow.id, name: workflow.name, icons: topApps(workflow), owner: 'You' };
-    if (workflow.status === 'active') {
-        return { ...base, status: 'live', meta: workflow.lastRunAt ? editedAgo(workflow.lastRunAt).replace('Edited', 'Ran') : 'Waiting for events', runs: `every ${Math.round(workflow.pollIntervalSeconds / 60)} min` };
-    }
-    if (workflow.status === 'paused') return { ...base, status: 'stopped', meta: `Stopped · ${editedAgo(workflow.updatedAt)}` };
-    if (workflow.status === 'error') return { ...base, status: 'error', meta: 'Turned off · needs attention' };
-    return { ...base, status: 'draft', meta: editedAgo(workflow.updatedAt) };
+    return { id: workflow.id, name: workflow.name, icons: topApps(workflow), owner: 'You', ...workflowSummary(workflow) };
 }
 
 

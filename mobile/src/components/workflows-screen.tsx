@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/auth/auth-context';
 import { foldersApi, workflowsApi } from '@/auth/auth-api';
+import { workflowAppIcons } from '@/auth/workflow-app-icons';
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
@@ -30,7 +31,6 @@ const SCOPES: { key: Scope | 'all'; label: string; hint: string; icon: Icon }[] 
   { key: 'shared', label: 'Shared with me', hint: 'Owned by other people', icon: 'lucide:share-2' },
 ];
 
-const APP_ICONS: Record<string, Icon> = { gmail: 'logos:google-gmail', slack: 'logos:slack-icon', discord: 'logos:discord-icon', notion: 'logos:notion-icon', airtable: 'logos:airtable', google_calendar: 'logos:google-calendar', google_drive: 'thesvg-color:google-drive-2026', github: 'logos:github-icon', openai: 'logos:openai-icon', google_sheets: 'thesvg-color:google-sheets-2026', webhook: 'logos:webhooks' };
 
 export function WorkflowsScreen() {
   const insets = useSafeAreaInsets();
@@ -60,12 +60,12 @@ export function WorkflowsScreen() {
       const [folderRows, workflows] = await Promise.all([foldersApi.list(), workflowsApi.list()]);
       setAll(folderRows.map((folder) => {
         const items = workflows.filter((workflow) => workflow.folderId === folder.id);
-        const apps = [...new Set(items.flatMap((workflow) => [...(workflow.trigger ? [APP_ICONS[workflow.trigger.app]] : []), ...workflow.steps.map((step) => APP_ICONS[step.app])]).filter((icon): icon is Icon => Boolean(icon)))].slice(0, 2);
-        return { id: folder.id, name: folder.name, count: folder.workflowCount, owner: folder.teamId ? 'Team' : 'Personal', ownerColor: folder.teamId ? '#2F54C8' : '#8A8A8A', apps, papers: folder.workflowCount > 2 ? ['red', 'yellow', 'white'] : ['white', 'white'], scope: folder.teamId ? 'team' : 'personal' };
+        const apps = items.flatMap((workflow) => workflowAppIcons(workflow)).filter((icon, index, icons) => icons.indexOf(icon) === index).slice(0, 2);
+        return { id: folder.id, name: folder.name, count: folder.workflowCount, owner: folder.teamId ? 'Team' : (user?.name || 'You'), ownerColor: folder.teamId ? '#2F54C8' : '#8A8A8A', apps, papers: folder.workflowCount > 2 ? ['red', 'yellow', 'white'] : ['white', 'white'], scope: folder.teamId ? 'team' : 'personal' };
       }));
     } catch { setAll([]); }
     finally { setLoading(false); }
-  }, []);
+  }, [user?.name]);
   useFocusEffect(useCallback(() => { void reload(); }, [reload]));
   const [scope, setScope] = useState<Scope | 'all'>('all');
   const [sheet, setSheet] = useState<'create' | 'filter' | 'actions' | 'rename' | 'delete' | 'info' | null>(null);
