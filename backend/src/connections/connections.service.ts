@@ -187,7 +187,7 @@ export class ConnectionsService {
           lastValidatedAt: new Date(),
         },
       },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).exec();
     if (!updated) throw new NotFoundException('Connection not found');
     return this.toSafeConnection(updated);
@@ -317,7 +317,7 @@ export class ConnectionsService {
       const connection = await this.connections.findOneAndUpdate(
         filter,
         { $set: set, $setOnInsert: { userId: owner, externalAccountId: account.externalAccountId } },
-        { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true },
       ).exec();
       if (!connection) throw new ServiceUnavailableException('Connection could not be saved');
       return connection as ConnectedAccountDocument;
@@ -326,7 +326,7 @@ export class ConnectionsService {
       const raced = await this.connections.findOneAndUpdate(
         { userId: owner, provider: provider.id, externalAccountId: account.externalAccountId },
         { $set: set },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       ).exec();
       if (!raced) throw new ConflictException('This account could not be connected');
       return raced as ConnectedAccountDocument;

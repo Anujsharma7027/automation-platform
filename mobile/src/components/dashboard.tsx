@@ -1,5 +1,5 @@
 import { ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Alert, Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
@@ -10,10 +10,16 @@ import { useAuth } from '@/auth/auth-context';
 import { Workflow, workflowsApi } from '@/auth/auth-api';
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
 import { AiPrompt } from '@/components/explore-screen';
-import { Anchor, ContextMenu, MenuItem, Zap, ZapCard } from '@/components/folder-screen';
+import { Anchor, ContextMenu, MenuItem } from '@/components/folder-screen';
+import { workflowListItem, WorkflowListRow, type WorkflowRowData } from '@/components/workflow-list-row';
 import { IconifyIcon } from '@/components/iconify-icon';
+import { useToast } from '@/components/toast';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryKeys } from '@/auth/query-client';
 import { Template, TemplateCard } from '@/components/template-card';
 import { Fonts } from '@/constants/theme';
+import { useUnreadCount } from '@/components/notifications-store';
+import { workflowAppIcons } from '@/auth/workflow-app-icons';
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -23,35 +29,17 @@ const NATIVE = Platform.OS !== 'web';
 type IconName = `${string}:${string}`;
 
 
-const TEMPLATES: Template[] = [
+export const TEMPLATES: Template[] = [
     { id: 'social', title: 'Post a message with a new tweet from a watched Twitter account in Discord', description: 'Share every new post from accounts you follow with your community, formatted and on time.', icons: ['simple-icons:x', 'logos:discord-icon'], tint: '#EEF0FB', used: '1066' },
     { id: 'research', title: 'Find YouTube videos by keywords, summarize with ChatGPT, and email the results', description: 'Discover relevant YouTube videos using keyword search, get concise summaries with ChatGPT, and receive them by email.', icons: ['logos:youtube-icon', 'logos:google-ads', 'logos:google-gmail', 'logos:openai-icon', 'thesvg-color:google-sheets-2026'], tint: '#F8E9EC', used: '5092' },
     { id: 'transcribe', title: 'Transcribe audio files from Google Drive using OpenAI Whisper', description: 'Transcribe audio stored on Google Drive, save it to a Google Doc and instantly share it.', icons: ['thesvg-color:google-drive-2026', 'logos:openai-icon', 'logos:google-gmail'], tint: '#E9EEEA', used: '2117' },
-    { id: 'support', title: 'Turn new support messages into organized Linear tasks', description: 'Classify incoming Slack requests with AI, create a Linear issue, and log every update to Notion automatically.', icons: ['logos:slack-icon', 'logos:linear-icon', 'logos:notion-icon'], tint: '#F3F0E8', used: '3841' },
+    { id: 'support', title: 'Route support messages with AI to Linear, Notion, or your tracker', description: 'AI sorts every Slack request: urgent ones become Linear issues and alert on-call, ideas go to Notion, the rest is logged.', icons: ['logos:slack-icon', 'logos:openai-icon', 'logos:linear-icon', 'logos:google-gmail', 'logos:notion-icon', 'thesvg-color:google-sheets-2026'], tint: '#F3F0E8', used: '3841' },
 ];
-
-function editedAgo(iso: string) {
-    const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60_000));
-    if (minutes < 1) return 'Edited just now';
-    if (minutes < 60) return `Edited ${minutes} min ago`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return `Edited ${hours} hr ago`;
-    const days = Math.round(hours / 24);
-    return days === 1 ? 'Edited yesterday' : `Edited ${days} days ago`;
-}
 
 /** First two distinct apps along the flow, starting from the trigger. */
 export function topApps(workflow: Workflow): IconName[] {
-    const nodes = (workflow.canvas?.nodes ?? []) as { key: string; parent: string | null; icon?: IconName }[];
-    const ordered: typeof nodes = [];
-    const queue = nodes.filter((n) => !n.parent);
-    while (queue.length) {
-        const node = queue.shift()!;
-        ordered.push(node);
-        queue.push(...nodes.filter((n) => n.parent === node.key));
-    }
-    const icons = [...new Set(ordered.map((n) => n.icon).filter((icon): icon is IconName => Boolean(icon)))];
-    return icons.length ? icons.slice(0, 2) : ['lucide:workflow'];
+    const icons = workflowAppIcons(workflow);
+    return icons.length ? icons : ['lucide:workflow'];
 }
 
 function TeamsArt({ width }: { width: number }) {
@@ -80,20 +68,10 @@ function TeamsArt({ width }: { width: number }) {
     );
 }
 
-/** Maps saved workflows onto the folder screen's card model. */
-function toZap(workflow: Workflow): Zap {
-    const base = { id: workflow.id, name: workflow.name, icons: topApps(workflow), owner: 'You' };
-    if (workflow.status === 'active') {
-        return { ...base, status: 'live', meta: workflow.lastRunAt ? editedAgo(workflow.lastRunAt).replace('Edited', 'Ran') : 'Waiting for events', runs: `every ${Math.round(workflow.pollIntervalSeconds / 60)} min` };
-    }
-    if (workflow.status === 'paused') return { ...base, status: 'stopped', meta: `Stopped · ${editedAgo(workflow.updatedAt)}` };
-    if (workflow.status === 'error') return { ...base, status: 'error', meta: 'Turned off · needs attention' };
-    return { ...base, status: 'draft', meta: editedAgo(workflow.updatedAt) };
-}
-
-
 export function Dashboard() {
     const { user } = useAuth();
+    const toast = useToast();
+    const unread = useUnreadCount();
     const [avatarFailed, setAvatarFailed] = useState(false);
     const insets = useSafeAreaInsets();
     const blurTarget = useRef<ComponentRef<typeof View>>(null);
@@ -107,48 +85,52 @@ export function Dashboard() {
     const scrollY = useRef(new Animated.Value(0)).current;
     const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE });
     const barFade = scrollY.interpolate({ inputRange: [8, 36], outputRange: [0, 1], extrapolate: 'clamp' });
-    const [notice, setNotice] = useState('');
     const [menu, setMenu] = useState<{ items: MenuItem[]; anchor: Anchor } | null>(null);
     const aiRef = useRef<TextInput>(null);
     const touchInside = useRef(false);
     const initials = user?.name?.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase() || 'U';
 
-    // The user's saved workflows, refreshed whenever Home comes back into view.
-    const [drafts, setDrafts] = useState<Zap[]>([]);
-    const [live, setLive] = useState<Zap[]>([]);
-    useFocusEffect(
-        useCallback(() => {
-            let alive = true;
-            workflowsApi.list().then((list) => {
-                if (!alive) return;
-                setDrafts(list.filter((w) => w.status !== 'active').map(toZap));
-                setLive(list.filter((w) => w.status === 'active').map(toZap));
-            }).catch(() => undefined);
-            return () => { alive = false; };
-        }, [])
-    );
-    useEffect(() => {
-        if (!notice) return;
-        const timer = setTimeout(() => setNotice(''), 2400);
-        return () => clearTimeout(timer);
-    }, [notice]);
+    const queryClient = useQueryClient();
+    const workflowQueryKey = queryKeys.workflows(user?.id);
+    const workflowQuery = useQuery({ queryKey: workflowQueryKey, queryFn: () => workflowsApi.list(), enabled: Boolean(user?.id) });
+    useEffect(() => { if (workflowQuery.error) toast.error('Could not load workflows'); }, [workflowQuery.error, toast]);
+    const workflows = workflowQuery.data ?? [];
+    const drafts = workflows.filter((workflow) => workflow.status !== 'active').map((workflow) => workflowListItem(workflow));
+    const live = workflows.filter((workflow) => workflow.status === 'active').map((workflow) => workflowListItem(workflow));
+    useFocusEffect(useCallback(() => {
+        void queryClient.refetchQueries({ queryKey: workflowQueryKey, stale: true });
+    }, [queryClient, workflowQueryKey]));
 
     const blurInputs = () => {
         if (touchInside.current) { touchInside.current = false; return; }
         if (!aiRef.current?.isFocused()) return;
         aiRef.current.blur(); Keyboard.dismiss();
     };
-    const open = (zap: Zap) => router.push({ pathname: '/canvas', params: { workflowId: zap.id } });
-    const openMenu = (zap: Zap, x: number, y: number, w: number, h: number) => setMenu({
+    const open = (workflow: WorkflowRowData) => router.push({ pathname: '/canvas', params: { workflowId: workflow.id } });
+    const openMenu = (workflow: WorkflowRowData, x: number, y: number, w: number, h: number) => setMenu({
         anchor: y + h + 160 > window.height ? { bottom: window.height - y + 6, right: Math.max(16, width - (x + w)) } : { top: y + h + 6, right: Math.max(16, width - (x + w)) },
         items: [
-            { label: 'Open', icon: 'lucide:square-pen', onPress: () => open(zap) },
-            { label: 'View history', icon: 'lucide:history', onPress: () => router.push('/history') },
+            { label: 'Open', icon: 'lucide:square-pen', onPress: () => open(workflow) },
+            { label: 'View history', icon: 'lucide:history', onPress: () => router.push({ pathname: '/history', params: { workflowId: workflow.id } }) },
+            { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => Alert.alert('Delete workflow?', `“${workflow.name}” and its run history will be removed. This can’t be undone.`, [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Delete', style: 'destructive', onPress: () => {
+                    const previous = queryClient.getQueryData<Workflow[]>(workflowQueryKey);
+                    queryClient.setQueryData<Workflow[]>(workflowQueryKey, (items) => items?.filter((item) => item.id !== workflow.id));
+                    void workflowsApi.remove(workflow.id).then(() => {
+                        toast.success('Workflow deleted');
+                        if (workflow.folderId) {
+                            void queryClient.invalidateQueries({ queryKey: queryKeys.folderWorkflows(user?.id, workflow.folderId) });
+                            void queryClient.invalidateQueries({ queryKey: queryKeys.folders(user?.id) });
+                        }
+                    }).catch(() => { queryClient.setQueryData(workflowQueryKey, previous); toast.error('Could not delete workflow'); }).finally(() => { void queryClient.invalidateQueries({ queryKey: workflowQueryKey }); });
+                } },
+            ]) },
         ],
     });
-    const list = (items: Zap[], empty: { icon: IconName; title: string; text: string }) => items.length
-        ? <View style={styles.list}>{items.slice(0, 4).map((zap) => <ZapCard key={zap.id} onLongPress={() => undefined}
-            onMore={(x, y, w, h) => openMenu(zap, x, y, w, h)} onPress={() => open(zap)} selected={false} selecting={false} zap={zap} />)}</View>
+    const list = (items: WorkflowRowData[], empty: { icon: IconName; title: string; text: string }) => items.length
+        ? <View style={styles.list}>{items.slice(0, 4).map((workflow) => <WorkflowListRow key={workflow.id} onLongPress={() => undefined}
+            onMore={(x, y, w, h) => openMenu(workflow, x, y, w, h)} onPress={() => open(workflow)} selected={false} selecting={false} workflow={workflow} />)}</View>
         : <View style={styles.empty}>
             <View style={styles.emptyIcon}><IconifyIcon color={INK} name={empty.icon} size={20} /></View>
             <View style={{ flex: 1 }}>
@@ -163,7 +145,7 @@ export function Dashboard() {
                 <Animated.ScrollView contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 10) + BOTTOM_NAV_SPACE - 2, paddingTop: topPad + 56 }}
                     keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" onScroll={onScroll} scrollEventThrottle={16} showsVerticalScrollIndicator={false}>
                     <View style={styles.content}>
-                        <AiPrompt inputRef={aiRef} minHeight={92} onSend={() => setNotice('AI workflow builder is on the way')} onTouchInside={() => { touchInside.current = true; }} />
+                        <AiPrompt inputRef={aiRef} minHeight={92} onSend={() => toast.show({ message: 'AI workflow builder is on the way', type: 'info' })} onTouchInside={() => { touchInside.current = true; }} />
 
                         <Pressable accessibilityHint="Opens Teams" accessibilityLabel="Teams" accessibilityRole="button" onPress={() => router.push('/teams')}
                             style={({ pressed }) => [styles.teams, pressed && styles.teamsPressed]}>
@@ -185,7 +167,7 @@ export function Dashboard() {
                     </View>
                     <ScrollView contentContainerStyle={[styles.track, { paddingHorizontal: 16 + Math.max(0, (width - 1244) / 2) }]} decelerationRate="fast" horizontal
                         showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 14}>
-                        {TEMPLATES.map((card) => <TemplateCard card={card} dark={card.id === 'research'} key={card.id} onStart={(title) => setNotice(`Starting “${title.length > 28 ? `${title.slice(0, 28)}…` : title}”`)} width={cardWidth} />)}
+                        {TEMPLATES.map((card) => <TemplateCard card={card} dark={card.id === 'research'} key={card.id} width={cardWidth} />)}
                     </ScrollView>
 
                     <View style={styles.content}>
@@ -225,9 +207,10 @@ export function Dashboard() {
                 <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
                     <Image accessibilityLabel="Taskvyn" contentFit="contain" source={require('@/assets/taskvyn.icon/black.svg')} style={styles.logo} />
                     <View style={styles.headerActions}>
-                        <Pressable accessibilityLabel="Notifications" accessibilityRole="button" onPress={() => setNotice('No new notifications')}
+                        <Pressable accessibilityLabel={unread ? `Notifications, ${unread} unread` : 'Notifications'} accessibilityRole="button" onPress={() => router.push('/notifications')}
                             style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
                             <IconifyIcon color={INK} name="lucide:bell" size={17} />
+                            {unread ? <View pointerEvents="none" style={styles.bellBadge}><Text style={styles.bellBadgeText}>{unread > 9 ? '9+' : unread}</Text></View> : null}
                         </Pressable>
                         <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')} style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}>
                             {user?.avatarUrl && !avatarFailed
@@ -239,9 +222,6 @@ export function Dashboard() {
             </View>
 
             {menu ? <ContextMenu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} /> : null}
-            {notice ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 10) + BOTTOM_NAV_SPACE + 12 }]}>
-                <Text style={styles.toastText}>{notice}</Text>
-            </View> : null}
             <BottomNav blurTarget={blurTarget} />
         </View>
     );
@@ -255,6 +235,8 @@ const styles = StyleSheet.create({
     header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
     logo: { height: 32, width: 32 },
     headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
+    bellBadge: { alignItems: 'center', backgroundColor: '#2F6BEA', borderColor: '#FFFFFF', borderRadius: 10, borderWidth: 2, height: 20, justifyContent: 'center', minWidth: 20, paddingHorizontal: 4, position: 'absolute', right: -7, top: -6 },
+    bellBadgeText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 10.5, fontVariant: ['tabular-nums'], fontWeight: '700', lineHeight: 13 },
     circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },
     avatar: { borderRadius: 17, height: 34, overflow: 'hidden', width: 34 },
     avatarFallback: { alignItems: 'center', backgroundColor: '#1D1D1F', borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
@@ -279,7 +261,5 @@ const styles = StyleSheet.create({
     emptyTitle: { ...t, fontSize: 14.5, fontWeight: '600', letterSpacing: -0.2 },
     emptyText: { ...t, color: MUTED, fontSize: 12.5, marginTop: 3 },
 
-    toast: { alignSelf: 'center', backgroundColor: '#2A2B2F', borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, position: 'absolute' },
-    toastText: { color: '#FFFFFF', fontFamily: Fonts.sans, fontSize: 13, fontWeight: '500' },
 
 });

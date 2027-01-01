@@ -47,7 +47,7 @@ export const driveApp: AppDefinition = {
       key: 'new_file',
       type: 'polling',
       name: 'New File',
-      description: 'Triggers when a file is added (optionally inside a specific folder).',
+      description: 'Triggers when a new file is added.',
       inputFields: [folderField, { key: 'includeFolders', label: 'Include folders', type: 'boolean', default: false }],
       sample: { id: '1xYz', name: 'report.pdf', mime_type: 'application/pdf', web_view_link: 'https://drive.google.com/…', size: 20480, created_time: '2025-01-01T10:00:00.000Z' },
       async poll(context) {
@@ -65,7 +65,7 @@ export const driveApp: AppDefinition = {
     {
       key: 'create_file_from_text',
       name: 'Create File From Text',
-      description: 'Creates a new file (or Google Doc) from text content.',
+      description: 'Creates a file or Google Doc from text.',
       inputFields: [
         { key: 'name', label: 'File name', type: 'string', required: true },
         { key: 'content', label: 'Content', type: 'text', required: true },
@@ -106,7 +106,7 @@ export const driveApp: AppDefinition = {
     {
       key: 'create_folder',
       name: 'Create Folder',
-      description: 'Creates a new folder.',
+      description: 'Creates a new folder in Drive.',
       inputFields: [{ key: 'name', label: 'Folder name', type: 'string', required: true }, { ...folderField, label: 'Parent folder' }],
       sample: { id: '1Fold', name: 'Invoices', mime_type: FOLDER, web_view_link: 'https://drive.google.com/…' },
       async run(context) {

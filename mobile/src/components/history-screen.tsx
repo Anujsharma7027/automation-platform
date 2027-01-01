@@ -6,7 +6,7 @@ import {
 } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -14,6 +14,8 @@ import {
   ApiError, HistoryPage, HistoryQuery, HistoryRun, HistoryStatus, integrationsApi, RunStepRecord, Workflow, WorkflowRun, workflowsApi,
 } from '@/auth/auth-api';
 import { useAuth } from '@/auth/auth-context';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryKeys } from '@/auth/query-client';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { topApps } from '@/components/dashboard';
 import { ConfirmDialog, ContextMenu, MenuItem } from '@/components/folder-screen';
@@ -137,6 +139,9 @@ export function HistoryScreen() {
   const insets = useSafeAreaInsets();
   const apps = useAppCatalog();
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const routeParams = useLocalSearchParams<{ workflowId?: string | string[] }>();
+  const routeWorkflowId = Array.isArray(routeParams.workflowId) ? routeParams.workflowId[0] : routeParams.workflowId;
   const [avatarFailed, setAvatarFailed] = useState(false);
   const blurTarget = useRef<View>(null);
   const topPad = Math.max(insets.top, 16);
@@ -146,7 +151,8 @@ export function HistoryScreen() {
   const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
   const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
   const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [filters, setFilters] = useState<Filters>(() => routeWorkflowId ? { ...NO_FILTERS, workflowIds: [routeWorkflowId] } : NO_FILTERS);
+  const lastRouteWorkflowId = useRef(routeWorkflowId);
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<TextInput>(null);
@@ -163,12 +169,20 @@ export function HistoryScreen() {
     searchRef.current?.blur(); Keyboard.dismiss(); setSearchFocused(false);
   };
   const [debounced, setDebounced] = useState('');
+  useEffect(() => {
+    if (lastRouteWorkflowId.current === routeWorkflowId) return;
+    lastRouteWorkflowId.current = routeWorkflowId;
+    setFilters({ ...NO_FILTERS, workflowIds: routeWorkflowId ? [routeWorkflowId] : [] });
+    setSearch('');
+  }, [routeWorkflowId]);
   const [page, setPage] = useState<HistoryPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  const workflowQuery = useQuery({ queryKey: queryKeys.workflows(user?.id), queryFn: () => workflowsApi.list(), enabled: Boolean(user?.id) });
+  const workflows = workflowQuery.data ?? [];
+  useFocusEffect(useCallback(() => { void queryClient.refetchQueries({ queryKey: queryKeys.workflows(user?.id), stale: true }); }, [queryClient, user?.id]));
   const [filterOpen, setFilterOpen] = useState(false);
   const [openRun, setOpenRun] = useState<HistoryRun | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -189,7 +203,6 @@ export function HistoryScreen() {
     return () => sub.remove();
   }, [selected.size]);
 
-  useEffect(() => { workflowsApi.list().then(setWorkflows).catch(() => undefined); }, []);
   const workflowIcons = useMemo(() => Object.fromEntries(workflows.map((w) => [w.id, topApps(w) as Icon[]])), [workflows]);
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(search.trim()), 300);

@@ -12,8 +12,8 @@ export class WorkflowsController {
   constructor(private readonly workflows: WorkflowsService) {}
 
   @Get()
-  list(@CurrentUser() user: AuthenticatedRequestUser) {
-    return this.workflows.list(user.userId);
+  list(@CurrentUser() user: AuthenticatedRequestUser, @Query('folderId') folderId?: string) {
+    return this.workflows.list(user.userId, folderId);
   }
 
   /** Run history across all of the user's workflows. Declared before ':id' so it is not read as an id. */
@@ -25,6 +25,18 @@ export class WorkflowsController {
   @Post()
   create(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateWorkflowDto) {
     return this.workflows.create(user.userId, dto);
+  }
+
+  @Get('folder/:folderId')
+  listFolder(@CurrentUser() user: AuthenticatedRequestUser, @Param('folderId') folderId: string,
+    @Query('before') before?: string, @Query('limit') limit?: string) {
+    return this.workflows.listFolder(user.userId, folderId, before, limit ? Number(limit) : 30);
+  }
+
+  @Post(':id/duplicate')
+  @HttpCode(201)
+  duplicate(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {
+    return this.workflows.duplicate(user.userId, id);
   }
 
   @Get(':id')

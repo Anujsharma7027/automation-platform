@@ -248,7 +248,9 @@ export async function listWorksheetHeaders(
   spreadsheetIdRaw: unknown,
   sheetNameRaw: unknown,
 ): Promise<{ headers: string[]; columns: SheetColumn[]; isEmpty: boolean }> {
-  const [headerRow = []] = await readValues(auth, spreadsheetIdRaw, sheetNameRaw, '1:1');
+  // A bounded A1 range is more consistently returned by the Sheets API than a bare row range.
+  // Keep row 1 explicit so the selected worksheet's header fetch remains predictable.
+  const [headerRow = []] = await readValues(auth, spreadsheetIdRaw, sheetNameRaw, 'A1:ZZ1');
   const columns = buildSheetColumns(headerRow);
   return {
     headers: columns.map((column) => column.name),
@@ -359,8 +361,8 @@ export const sheetsApp: AppDefinition = {
       key: 'new_row',
       type: 'polling',
       name: 'New Spreadsheet Row',
-      description: 'Triggers when a new row is added to the bottom of a worksheet. Row 1 must contain headers.',
-      inputFields: [driveField, spreadsheetSelectField, sheetField],
+      description: 'Triggers when a new row is added.',
+      inputFields: [spreadsheetField, sheetField],
       sample: { row_number: 2, Name: 'Ada Lovelace', Email: 'ada@example.com', values: ['Ada Lovelace', 'ada@example.com'] },
       async poll(context) {
         const [headers = [], ...rows] = await readValues(context.auth, context.input.spreadsheetId, context.input.sheetName);
@@ -380,7 +382,7 @@ export const sheetsApp: AppDefinition = {
     {
       key: 'append_row',
       name: 'Create Spreadsheet Row',
-      description: 'Adds a row at the bottom of a worksheet.',
+      description: 'Adds a new row to a worksheet.',
       inputFields: [
         driveField,
         spreadsheetSelectField,
@@ -471,7 +473,7 @@ export const sheetsApp: AppDefinition = {
     {
       key: 'update_row',
       name: 'Update Spreadsheet Row',
-      description: 'Overwrites the values of an existing row.',
+      description: 'Updates the values of an existing row.',
       inputFields: [
         driveField,
         spreadsheetSelectField,

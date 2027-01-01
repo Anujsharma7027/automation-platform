@@ -23,7 +23,7 @@ export function peekCached<T>(key: string, ttlMs = FIVE_MINUTES): T | undefined 
 /** Fresh cached value, the shared in-flight request, or a new request. `force` skips the cache. */
 export function cached<T>(key: string, fetcher: () => Promise<T>, { ttlMs = FIVE_MINUTES, force = false } = {}): Promise<T> {
   const entry = entries.get(key) as Entry<T> | undefined;
-  if (entry?.pending) return entry.pending;
+  if (entry?.pending && !force) return entry.pending;
   if (!force) {
     const fresh = peekCached<T>(key, ttlMs);
     if (fresh !== undefined) return Promise.resolve(fresh);

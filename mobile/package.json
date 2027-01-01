@@ -10,6 +10,7 @@
     "@iconify-json/simple-icons": "^1.2.101",
     "@iconify-json/solar": "^1.2.18",
     "@iconify-json/thesvg-color": "^1.2.41",
+    "@tanstack/react-query": "^5.109.0",
     "expo": "~58.1.4",
     "expo-application": "~58.1.2",
     "expo-auth-session": "~58.0.18",

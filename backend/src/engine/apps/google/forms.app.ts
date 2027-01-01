@@ -25,7 +25,7 @@ export const formsApp: AppDefinition = {
       key: 'new_response',
       type: 'polling',
       name: 'New Form Response',
-      description: 'Triggers when someone submits the form. Answers are available by question title.',
+      description: 'Triggers when a new response is submitted.',
       inputFields: [formField],
       sample: { response_id: 'ACYDBN…', submitted_at: '2025-01-01T10:00:00Z', respondent_email: 'ada@example.com', answers: { your_name: 'Ada', email: 'ada@example.com' }, answers_list: [{ question: 'Your name', answer: 'Ada' }] },
       async poll(context) {

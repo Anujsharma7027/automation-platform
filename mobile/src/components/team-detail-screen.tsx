@@ -77,7 +77,6 @@ export function TeamDetailScreen() {
   const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
   const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
   const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
-  const back = () => (router.canGoBack() ? router.back() : router.replace('/teams'));
   const notify = (message: string) => toast.success(message);
   const inform = (message: string) => toast.show(message);
   const q = search.trim().toLowerCase();
@@ -141,9 +140,6 @@ export function TeamDetailScreen() {
           <View style={styles.content}>
             <View style={styles.header}>
               <Animated.View style={[styles.titleRow, selecting && { marginRight: 180 }, { opacity: bigFade }]}>
-                {selecting ? null : <Pressable accessibilityLabel="Back to teams" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.backPressed]}>
-                  <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
-                </Pressable>}
                 <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{title}</Text>
               </Animated.View>
             </View>
@@ -172,7 +168,7 @@ export function TeamDetailScreen() {
               <View style={styles.actions}>
                 <Action icon="lucide:folder-open" label="Shared folders" onPress={() => router.push('/workflows')} />
                 <Action icon="lucide:activity" label="Team activity" onPress={() => router.push({ pathname: '/team-activity', params: { id: team.id } })} />
-                <Action icon="lucide:plug-zap" label="App connections" onPress={() => router.push('/history')} />
+                <Action icon="lucide:plug-zap" label="Linked apps" onPress={() => router.push({ pathname: '/linked-apps', params: { id: team.id } })} />
               </View>
             </>}
 
@@ -210,7 +206,6 @@ export function TeamDetailScreen() {
         </Animated.View>
         <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
           <Animated.View pointerEvents="box-none" style={[styles.barTitleWrap, { opacity: barFade, transform: [{ translateY: barTitleY }] }]}>
-            {selecting ? null : <Pressable accessibilityLabel="Back to teams" hitSlop={8} onPress={back} style={({ pressed }) => [styles.barBack, pressed && styles.backPressed]}><IconifyIcon color={INK} name="lucide:arrow-left" size={17} /></Pressable>}
             <Text numberOfLines={1} pointerEvents="none" style={[styles.barTitle, { flex: 1 }]}>{title}</Text>
           </Animated.View>
           {selecting ? <View style={styles.headerActions}>
@@ -407,12 +402,9 @@ const styles = StyleSheet.create({
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   titleRow: { alignItems: 'center', flex: 1, flexDirection: 'row', marginRight: 100 },
-  back: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 10, paddingRight: 1, width: 34 },
-  backPressed: { backgroundColor: SURFACE },
   title: { ...t, flexShrink: 1, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
   topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
   barTitleWrap: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 4, marginRight: 12 },
-  barBack: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderWidth: 1, borderRadius: 17, height: 34, justifyContent: 'center', marginRight: 6, paddingRight: 1, width: 34 },
   barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   circle: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', width: 34 },

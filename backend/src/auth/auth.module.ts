@@ -5,6 +5,7 @@ import { PassportModule } from '@nestjs/passport';
 import { MailModule } from '../mail/mail.module';
 import { UsersModule } from '../users/users.module';
 import { EmailOtp, EmailOtpSchema } from './schemas/email-otp.schema/email-otp.schema';
+import { Folder, FolderSchema } from '../workflows/schemas/folder.schema';
 import { RefreshSession, RefreshSessionSchema } from './schemas/refresh-session.schema/refresh-session.schema';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -19,6 +20,7 @@ import { JwtStrategy } from './strategies/jwt.strategy/jwt.strategy';
     JwtModule.register({}),
     MongooseModule.forFeature([
       { name: EmailOtp.name, schema: EmailOtpSchema },
+      { name: Folder.name, schema: FolderSchema },
       { name: RefreshSession.name, schema: RefreshSessionSchema },
     ]),
   ],

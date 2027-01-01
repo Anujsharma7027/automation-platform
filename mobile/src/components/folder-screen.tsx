@@ -1,18 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, BackHandler, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, BackHandler, Easing, Keyboard, KeyboardAvoidingView, Modal, NativeScrollEvent, NativeSyntheticEvent, PanResponder, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { Image } from 'expo-image';
 import { BlurTargetView, BlurView } from 'expo-blur';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { useAuth } from '@/auth/auth-context';
+import { useToast } from '@/components/toast';
+import { InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { foldersApi, workflowsApi, type FolderRecord, type FolderWorkflowPage, type Workflow } from '@/auth/auth-api';
+import { queryKeys } from '@/auth/query-client';
 import { IconifyIcon } from '@/components/iconify-icon';
+import { workflowListItem, WorkflowListRow, type WorkflowRowData } from '@/components/workflow-list-row';
 import { Fonts } from '@/constants/theme';
 
 export type Icon = `${string}:${string}`;
-type Status = 'live' | 'draft' | 'stopped' | 'error';
-export type Zap = { id: string; name: string; icons: Icon[]; status: Status; meta: string; runs?: string; owner: string };
 
 const INK = '#111111';
 const SURFACE = '#F5F5F5';
@@ -25,36 +28,9 @@ const APP_NAMES: Record<string, string> = {
   'logos:google-gmail': 'Gmail', 'logos:slack-icon': 'Slack', 'logos:discord-icon': 'Discord', 'logos:notion-icon': 'Notion', 'logos:airtable': 'Airtable',
   'logos:google-calendar': 'Calendar', 'thesvg-color:google-drive-2026': 'Drive', 'logos:github-icon': 'GitHub', 'logos:webhooks': 'Webhooks', 'logos:openai-icon': 'ChatGPT',
 };
-const POOL: Icon[] = ['logos:google-gmail', 'logos:slack-icon', 'logos:notion-icon', 'logos:airtable', 'logos:google-calendar', 'thesvg-color:google-drive-2026', 'logos:openai-icon'];
-const NAMES = [
-  'Send new leads to Slack', 'Save attachments to Drive', 'Summarize emails with AI', 'Log form replies in Airtable', 'Post release notes',
-  'Create tasks from starred mail', 'Daily digest to channel', 'Sync meetings to Notion', 'Welcome new subscribers', 'Archive invoices',
-];
-
-const EDITED = ['Edited just now', 'Edited 12 min ago', 'Edited 3 hr ago', 'Edited yesterday', 'Edited 4 days ago'];
-const RAN = ['Ran 2 min ago', 'Ran 18 min ago', 'Ran 1 hr ago', 'Ran 3 hr ago', 'Waiting for events'];
-const EVERY = ['every 2 min', 'every 5 min', 'every 15 min'];
-
-// UI-only mock zaps, generated from the folder's apps so each folder feels distinct.
-function mockZaps(id: string, apps: Icon[], count: number): Zap[] {
-  const base = apps.length ? apps : POOL.slice(0, 2);
-  let seed = [...id].reduce((a, c) => a + c.charCodeAt(0), 0);
-  const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
-  return Array.from({ length: count }, (_, i) => {
-    const first = base[i % base.length];
-    const others = [...base, ...POOL].filter((a) => a !== first);
-    const second = others[Math.floor(rnd() * others.length)];
-    const r = rnd();
-    const status: Status = r < 0.55 ? 'live' : r < 0.78 ? 'draft' : r < 0.92 ? 'stopped' : 'error';
-    const edited = EDITED[Math.floor(rnd() * EDITED.length)];
-    const meta = status === 'live' ? RAN[i % RAN.length] : status === 'stopped' ? `Stopped · ${edited}` : status === 'error' ? 'Turned off · needs attention' : edited;
-    return { id: `${id}-${i}`, name: NAMES[(i + id.length) % NAMES.length], icons: [first, second], status, meta, runs: status === 'live' ? EVERY[i % EVERY.length] : undefined, owner: 'You' };
-  });
-}
-
-type Filter = 'all' | Status;
+type Filter = 'all' | WorkflowRowData['status'];
 const FILTERS: { key: Filter; label: string; icon: Icon }[] = [
-  { key: 'all', label: 'All zaps', icon: 'lucide:layout-list' },
+  { key: 'all', label: 'All workflows', icon: 'lucide:layout-list' },
   { key: 'live', label: 'Live', icon: 'lucide:radio' },
   { key: 'draft', label: 'Drafts', icon: 'lucide:pencil-line' },
   { key: 'stopped', label: 'Stopped', icon: 'lucide:circle-pause' },
@@ -62,41 +38,113 @@ const FILTERS: { key: Filter; label: string; icon: Icon }[] = [
 ];
 
 
-const FOLDER_NAMES = ['Marketing', 'Social Media', 'Sales', 'Operations', 'Engineering', 'AI Content'];
-const PEOPLE = [
-  { key: 'You', hint: 'you@taskvyn.app', color: '#1D1D1F' },
-  { key: 'Sarah Kim', hint: 'sarah@acme.com', color: '#2F54C8' },
-  { key: 'Daniel Reyes', hint: 'daniel@acme.com', color: '#B8642A' },
-  { key: 'Priya Shah', hint: 'priya@acme.com', color: '#1F8A5B' },
-];
-const ACCOUNTS = [
-  { key: 'Acme Inc.', hint: 'Team workspace · 12 members', icon: 'lucide:building-2' as Icon },
-  { key: 'Personal', hint: 'Your personal account', icon: 'lucide:user' as Icon },
-  { key: 'Side Projects', hint: 'Workspace · 3 members', icon: 'lucide:rocket' as Icon },
-];
 
 export type MenuItem = { label: string; icon: Icon; onPress: () => void; destructive?: boolean; divider?: boolean };
 export type Anchor = { top?: number; bottom?: number; right: number };
-type Dialog = { kind: 'rename' | 'delete' | 'move' | 'owner' | 'copy'; ids: string[] } | null;
-
-let seq = 0;
-const uid = () => `z-${Date.now().toString(36)}-${(seq++).toString(36)}`;
+type Dialog = { kind: 'rename' | 'delete' | 'move'; ids: string[] } | null;
 
 export function FolderScreen() {
+  const toast = useToast();
   const insets = useSafeAreaInsets();
   const { height: screenH, width: screenW } = useWindowDimensions();
   const { user } = useAuth();
   const [avatarFailed, setAvatarFailed] = useState(false);
   const params = useLocalSearchParams<{ id: string; name?: string; apps?: string; count?: string }>();
   const folderName = params.name || 'Folder';
-  const [zaps, setZaps] = useState<Zap[]>(() => mockZaps(params.id ?? 'f', (params.apps ? params.apps.split(',').filter(Boolean) : []) as Icon[], Number(params.count ?? 4)));
+  const queryClient = useQueryClient();
+  const workflowsQueryKey = queryKeys.folderWorkflows(user?.id, params.id);
+  const foldersQueryKey = queryKeys.folders(user?.id);
+  type FolderPages = InfiniteData<FolderWorkflowPage, string | undefined>;
+  const folderWorkflows = useInfiniteQuery({
+    queryKey: workflowsQueryKey,
+    queryFn: ({ pageParam }) => foldersApi.workflows(params.id, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled: Boolean(user?.id && params.id),
+  });
+  const folderQuery = useQuery({ queryKey: foldersQueryKey, queryFn: foldersApi.list, enabled: Boolean(user?.id) });
+  useEffect(() => {
+    if (folderWorkflows.error) toast.error('Could not load workflows');
+    if (folderQuery.error) toast.error('Could not load folders');
+  }, [folderWorkflows.error, folderQuery.error, toast]);
+  useFocusEffect(useCallback(() => {
+    void queryClient.refetchQueries({ queryKey: foldersQueryKey, stale: true });
+  }, [queryClient, foldersQueryKey]));
+  const workflows = useMemo(() => (folderWorkflows.data?.pages.flatMap((page) => page.workflows) ?? []).map((workflow) => workflowListItem(workflow)), [folderWorkflows.data]);
+  const folders: FolderRecord[] = folderQuery.data ?? [];
+  const loading = folderWorkflows.isLoading;
   const [filter, setFilter] = useState<Filter>('all');
   const [menu, setMenu] = useState<{ items: MenuItem[]; anchor: Anchor } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [toast, setToast] = useState<string | null>(null);
   const selecting = selected.size > 0;
+  const renameWorkflow = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => workflowsApi.update(id, { name }),
+    onMutate: async ({ id, name }) => {
+      await queryClient.cancelQueries({ queryKey: workflowsQueryKey });
+      const previous = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.map((workflow) => workflow.id === id ? { ...workflow, name } : workflow) })) }));
+      return { previous };
+    },
+    onError: (_error, _variables, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previous); toast.error('Could not rename workflow'); },
+    onSuccess: () => toast.success('Workflow renamed'),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workflowsQueryKey }),
+  });
+  const deleteWorkflows = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => workflowsApi.remove(id))),
+    onMutate: async (ids) => {
+      await Promise.all([queryClient.cancelQueries({ queryKey: workflowsQueryKey }), queryClient.cancelQueries({ queryKey: foldersQueryKey })]);
+      const previousWorkflows = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const previousFolders = queryClient.getQueryData<FolderRecord[]>(foldersQueryKey);
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.filter((workflow) => !ids.includes(workflow.id)) })) }));
+      queryClient.setQueryData<FolderRecord[]>(foldersQueryKey, (current) => current?.map((folder) => folder.id === params.id ? { ...folder, workflowCount: Math.max(0, folder.workflowCount - ids.length) } : folder));
+      return { previousWorkflows, previousFolders };
+    },
+    onError: (_error, _ids, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previousWorkflows); queryClient.setQueryData(foldersQueryKey, context?.previousFolders); toast.error('Could not delete workflow'); },
+    onSuccess: (_data, ids) => toast.success(`Deleted ${ids.length} ${ids.length === 1 ? 'workflow' : 'workflows'}`),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: workflowsQueryKey }); void queryClient.invalidateQueries({ queryKey: foldersQueryKey }); },
+  });
+  const moveWorkflows = useMutation({
+    mutationFn: ({ ids, folderId }: { ids: string[]; folderId: string | null }) => foldersApi.move(ids, folderId),
+    onMutate: async ({ ids, folderId }) => {
+      await Promise.all([queryClient.cancelQueries({ queryKey: workflowsQueryKey }), queryClient.cancelQueries({ queryKey: foldersQueryKey })]);
+      const previousWorkflows = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const previousFolders = queryClient.getQueryData<FolderRecord[]>(foldersQueryKey);
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.filter((workflow) => !ids.includes(workflow.id)) })) }));
+      queryClient.setQueryData<FolderRecord[]>(foldersQueryKey, (current) => current?.map((folder) => folder.id === params.id ? { ...folder, workflowCount: Math.max(0, folder.workflowCount - ids.length) } : folderId && folder.id === folderId ? { ...folder, workflowCount: folder.workflowCount + ids.length } : folder));
+      return { previousWorkflows, previousFolders, folderId };
+    },
+    onError: (_error, _variables, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previousWorkflows); queryClient.setQueryData(foldersQueryKey, context?.previousFolders); toast.error('Could not move workflows'); },
+    onSuccess: (_data, variables) => toast.success(`Moved ${variables.ids.length} ${variables.ids.length === 1 ? 'workflow' : 'workflows'}`),
+    onSettled: (_data, _error, variables) => {
+      void queryClient.invalidateQueries({ queryKey: workflowsQueryKey });
+      if (variables?.folderId) void queryClient.invalidateQueries({ queryKey: queryKeys.folderWorkflows(user?.id, variables.folderId) });
+      void queryClient.invalidateQueries({ queryKey: foldersQueryKey });
+    },
+  });
+  const duplicateWorkflows = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => workflowsApi.duplicate(id))),
+    onMutate: async (ids) => {
+      await Promise.all([queryClient.cancelQueries({ queryKey: workflowsQueryKey }), queryClient.cancelQueries({ queryKey: foldersQueryKey })]);
+      const previousWorkflows = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const previousFolders = queryClient.getQueryData<FolderRecord[]>(foldersQueryKey);
+      const current = queryClient.getQueryData<FolderPages>(workflowsQueryKey);
+      const source = current?.pages.flatMap((page) => page.workflows).filter((workflow) => ids.includes(workflow.id)) ?? [];
+      const now = new Date().toISOString();
+      const optimistic = source.map((workflow) => ({ ...workflow, id: `temp-${workflow.id}`, name: `${workflow.name} copy`, status: 'draft' as const, statusReason: null, lastRunAt: null, createdAt: now, updatedAt: now }));
+      if (current && optimistic.length) queryClient.setQueryData<FolderPages>(workflowsQueryKey, { ...current, pages: [{ ...current.pages[0], workflows: [...optimistic, ...current.pages[0].workflows] }, ...current.pages.slice(1)] });
+      queryClient.setQueryData<FolderRecord[]>(foldersQueryKey, (items) => items?.map((folder) => folder.id === params.id ? { ...folder, workflowCount: folder.workflowCount + optimistic.length } : folder));
+      return { previousWorkflows, previousFolders, ids };
+    },
+    onSuccess: (copies, _ids, context) => {
+      const replacements = new Map(copies.map((copy, index) => [`temp-${context?.ids[index]}`, copy]));
+      queryClient.setQueryData<FolderPages>(workflowsQueryKey, (data) => data && ({ ...data, pages: data.pages.map((page) => ({ ...page, workflows: page.workflows.map((workflow) => replacements.get(workflow.id) ?? workflow) })) }));
+      toast.success(`Duplicated ${copies.length} ${copies.length === 1 ? 'workflow' : 'workflows'} as drafts`);
+    },
+    onError: (_error, _ids, context) => { queryClient.setQueryData<FolderPages>(workflowsQueryKey, context?.previousWorkflows); queryClient.setQueryData(foldersQueryKey, context?.previousFolders); toast.error('Could not duplicate workflows'); },
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: workflowsQueryKey }); void queryClient.invalidateQueries({ queryKey: foldersQueryKey }); },
+  });
   const [search, setSearch] = useState('');
   const [focused, setFocused] = useState(false);
   const searchRef = useRef<TextInput>(null);
@@ -117,11 +165,6 @@ export function FolderScreen() {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { router.dismissTo('/workflows'); return true; });
     return () => sub.remove();
   }, [selecting]);
-  useEffect(() => {
-    if (!toast) return;
-    const id = setTimeout(() => setToast(null), 2200);
-    return () => clearTimeout(id);
-  }, [toast]);
   const blurSearch = () => {
     if (touchInSearch.current) { touchInSearch.current = false; return; }
     if (!focused && !searchRef.current?.isFocused()) return;
@@ -130,54 +173,49 @@ export function FolderScreen() {
 
   const topPad = Math.max(insets.top, 16);
   const scrollY = useRef(new Animated.Value(0)).current;
-  const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE });
+  const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+    useNativeDriver: NATIVE,
+    listener: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      if (contentOffset.y + layoutMeasurement.height >= contentSize.height - 400 && folderWorkflows.hasNextPage && !folderWorkflows.isFetchingNextPage) void folderWorkflows.fetchNextPage();
+    },
+  });
   const bigFade = scrollY.interpolate({ inputRange: [0, 34], outputRange: [1, 0], extrapolate: 'clamp' });
   const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
   const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
 
   const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
   const q = search.trim().toLowerCase();
-  const shown = useMemo(() => zaps
-    .filter((z) => filter === 'all' || z.status === filter)
-    .filter((z) => !q || z.name.toLowerCase().includes(q) || z.icons.some((a) => (APP_NAMES[a] ?? '').toLowerCase().includes(q))), [zaps, filter, q]);
-  const live = zaps.filter((z) => z.status === 'live').length;
-  const summary = `${zaps.length} ${zaps.length === 1 ? 'zap' : 'zaps'} · ${live} live`;
+  const shown = useMemo(() => workflows
+    .filter((workflow) => filter === 'all' || workflow.status === filter)
+    .filter((workflow) => !q || workflow.name.toLowerCase().includes(q) || workflow.icons.some((appIcon) => (APP_NAMES[appIcon] ?? '').toLowerCase().includes(q))), [workflows, filter, q]);
+  const live = useMemo(() => workflows.filter((workflow) => workflow.status === 'live').length, [workflows]);
+  const summary = `${workflows.length} ${workflows.length === 1 ? 'workflow' : 'workflows'} · ${live} live`;
   const allSelected = shown.length > 0 && shown.every((z) => selected.has(z.id));
   const title = selecting ? `${selected.size} selected` : folderName;
-  const back = () => (router.canGoBack() ? router.back() : router.replace('/workflows'));
   const clear = () => setSelected(new Set());
   const toggle = (id: string) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const plural = (n: number) => `${n} ${n === 1 ? 'zap' : 'zaps'}`;
-  const nameOf = (ids: string[]) => (ids.length === 1 ? `“${zaps.find((z) => z.id === ids[0])?.name ?? 'Zap'}”` : plural(ids.length));
+  const plural = (n: number) => `${n} ${n === 1 ? 'workflow' : 'workflows'}`;
+  const nameOf = (ids: string[]) => (ids.length === 1 ? `“${workflows.find((workflow) => workflow.id === ids[0])?.name ?? 'Workflow'}”` : plural(ids.length));
 
-  const duplicate = (ids: string[]) => {
-    setZaps((prev) => {
-      const out: Zap[] = [];
-      prev.forEach((z) => { out.push(z); if (ids.includes(z.id)) out.push({ ...z, id: uid(), name: `${z.name} copy`, status: 'draft', meta: 'Edited just now', runs: undefined }); });
-      return out;
-    });
-    setToast(`Duplicated ${plural(ids.length)}`);
-  };
-  const exportZaps = (ids: string[]) => {
-    const list = zaps.filter((z) => ids.includes(z.id)).map(({ name, icons, status }) => ({ name, apps: icons.map((i) => APP_NAMES[i] ?? i), status }));
-    void Share.share({ message: JSON.stringify({ folder: folderName, zaps: list }, null, 2) }).catch(() => undefined);
+  const duplicate = (ids: string[]) => duplicateWorkflows.mutate(ids);
+  const exportWorkflows = (ids: string[]) => {
+    const list = workflows.filter((workflow) => ids.includes(workflow.id)).map(({ name, icons, status }) => ({ name, apps: icons.map((i) => APP_NAMES[i] ?? i), status }));
+    void Share.share({ message: JSON.stringify({ folder: folderName, workflows: list }, null, 2) }).catch(() => undefined);
     clear();
   };
-  const openRowMenu = (zap: Zap, anchor: Anchor) => setMenu({ anchor, items: [
-    { label: 'Rename', icon: 'lucide:pencil', onPress: () => setDialog({ kind: 'rename', ids: [zap.id] }) },
-    { label: 'View history', icon: 'lucide:history', onPress: () => router.push('/history') },
-    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => duplicate([zap.id]) },
-    { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids: [zap.id] }) },
-    { label: 'Change owner', icon: 'lucide:user-round-cog', onPress: () => setDialog({ kind: 'owner', ids: [zap.id] }) },
-    { label: 'Copy to another account', icon: 'lucide:copy-plus', onPress: () => setDialog({ kind: 'copy', ids: [zap.id] }) },
-    { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids: [zap.id] }) },
+  const openRowMenu = (workflow: WorkflowRowData, anchor: Anchor) => setMenu({ anchor, items: [
+    { label: 'Rename', icon: 'lucide:pencil', onPress: () => setDialog({ kind: 'rename', ids: [workflow.id] }) },
+    { label: 'View history', icon: 'lucide:history', onPress: () => router.push({ pathname: '/history', params: { workflowId: workflow.id } }) },
+    { label: 'Duplicate', icon: 'lucide:copy', onPress: () => duplicate([workflow.id]) },
+    { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids: [workflow.id] }) },
+    { label: 'Delete', icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids: [workflow.id] }) },
   ] });
   const openBulkMenu = () => {
     const ids = [...selected];
     setMenu({ anchor: { top: topPad + 52, right: 16 }, items: [
       { label: 'Move to folder', icon: 'lucide:folder-input', onPress: () => setDialog({ kind: 'move', ids }) },
-      { label: 'Copy to another account', icon: 'lucide:copy-plus', onPress: () => setDialog({ kind: 'copy', ids }) },
-      { label: 'Export', icon: 'lucide:download', onPress: () => exportZaps(ids) },
+      { label: 'Export', icon: 'lucide:download', onPress: () => exportWorkflows(ids) },
       { label: `Delete ${plural(ids.length)}`, icon: 'lucide:trash-2', destructive: true, divider: true, onPress: () => setDialog({ kind: 'delete', ids }) },
     ] });
   };
@@ -185,24 +223,27 @@ export function FolderScreen() {
     const right = Math.max(16, screenW - (x + w));
     return y + h + 340 > screenH ? { bottom: screenH - y + 6, right } : { top: y + h + 6, right };
   };
-  const finish = (msg: string, ids: string[], update?: (z: Zap) => Zap | null) => {
-    if (update) setZaps((prev) => prev.flatMap((z) => (ids.includes(z.id) ? (update(z) ?? []) : [z])));
-    setSelected((prev) => { const n = new Set(prev); ids.forEach((id) => n.delete(id)); return n; });
-    setToast(msg);
-  };
-
   return (
     <View onTouchStart={blurSearch} style={styles.screen}>
       <BlurTargetView ref={blurTarget} style={styles.screen}>
-        <Animated.ScrollView contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24, paddingTop: topPad }}
+        <Animated.FlatList
+          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24, paddingTop: topPad }}
+          data={shown}
+          ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
           keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" onScroll={onScroll} onScrollBeginDrag={blurSearch} scrollEventThrottle={16}
-          showsVerticalScrollIndicator={false}>
-          <View style={styles.content}>
+          keyExtractor={(workflow) => workflow.id}
+          ListEmptyComponent={<View style={styles.content}>{loading ? <View style={styles.empty}><ActivityIndicator color={INK} /></View> : <View style={styles.empty}>
+            <View style={styles.emptyIcon}><IconifyIcon color={INK} name={workflows.length ? 'lucide:search-x' : 'lucide:workflow'} size={22} /></View>
+            <Text style={styles.emptyTitle}>{workflows.length ? 'No workflows match' : 'No workflows yet'}</Text>
+            <Text style={styles.emptyText}>{workflows.length ? 'Try another name, app or filter.' : 'Create your first workflow to automate work in this folder.'}</Text>
+            <Pressable onPress={() => (workflows.length ? (setSearch(''), setFilter('all')) : router.push('/canvas'))} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
+              <Text style={styles.emptyBtnText}>{workflows.length ? 'Clear filters' : 'Create workflow'}</Text>
+            </Pressable>
+          </View>}</View>}
+          ListFooterComponent={() => folderWorkflows.isFetchingNextPage ? <View style={[styles.content, { paddingVertical: 18 }]}><ActivityIndicator color={INK} /></View> : null}
+          ListHeaderComponent={<View style={styles.content}>
             <View style={styles.header}>
               <Animated.View style={[styles.titleRow, { marginRight: selecting ? 132 : 88 }, { opacity: bigFade }]}>
-                {selecting ? null : <Pressable accessibilityLabel="Back to folders" accessibilityRole="button" hitSlop={10} onPress={back} style={({ pressed }) => [styles.back, pressed && styles.backPressed]}>
-                  <IconifyIcon color={INK} name="lucide:arrow-left" size={18} />
-                </Pressable>}
                 <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{title}</Text>
               </Animated.View>
             </View>
@@ -210,8 +251,8 @@ export function FolderScreen() {
             <Pressable onPress={() => searchRef.current?.focus()} onPressIn={() => setFocused(true)}
               onTouchStart={() => { touchInSearch.current = true; setFocused(true); }} style={[styles.search, focused && styles.searchFocused]}>
               <IconifyIcon color={focused ? INK : '#9A9A9A'} name="lucide:search" size={18} />
-              <TextInput accessibilityLabel="Search zaps" autoCorrect={false} cursorColor={INK} onBlur={() => setFocused(false)} onChangeText={setSearch}
-                onFocus={() => setFocused(true)} placeholder="Search zaps" placeholderTextColor="#9A9A9A" ref={searchRef} returnKeyType="search"
+              <TextInput accessibilityLabel="Search workflows" autoCorrect={false} cursorColor={INK} onBlur={() => setFocused(false)} onChangeText={setSearch}
+                onFocus={() => setFocused(true)} placeholder="Search workflows" placeholderTextColor="#9A9A9A" ref={searchRef} returnKeyType="search"
                 selectionColor={SELECTION} style={styles.searchInput} value={search} />
               {search ? <Pressable accessibilityLabel="Clear search" hitSlop={10} onPress={() => setSearch('')} style={styles.searchClear}>
                 <IconifyIcon color="#FFFFFF" name="lucide:x" size={11} />
@@ -219,24 +260,15 @@ export function FolderScreen() {
             </Pressable>
 
             <View style={styles.sectionHead}>
-              <Text style={styles.sectionTitle}>{filter === 'all' ? 'Zaps' : FILTERS.find((f) => f.key === filter)?.label}</Text>
-              <Text style={styles.sectionMeta}>{shown.length === zaps.length ? summary : `${shown.length} of ${zaps.length}`}</Text>
+              <Text style={styles.sectionTitle}>{filter === 'all' ? 'Workflows' : FILTERS.find((f) => f.key === filter)?.label}</Text>
+              <Text style={styles.sectionMeta}>{shown.length === workflows.length ? summary : `${shown.length} of ${workflows.length}`}</Text>
             </View>
-
-            {shown.length ? <View style={styles.list}>
-              {shown.map((z) => <ZapCard key={z.id} onLongPress={() => { blurSearch(); toggle(z.id); }}
-                onMore={(x, y, w, h) => openRowMenu(z, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(z.id) : router.push('/canvas'))}
-                selected={selected.has(z.id)} selecting={selecting} zap={z} />)}
-            </View> : <View style={styles.empty}>
-              <View style={styles.emptyIcon}><IconifyIcon color={INK} name={zaps.length ? 'lucide:search-x' : 'lucide:zap'} size={22} /></View>
-              <Text style={styles.emptyTitle}>{zaps.length ? 'No zaps match' : 'No zaps yet'}</Text>
-              <Text style={styles.emptyText}>{zaps.length ? 'Try another name, app or filter.' : 'Create your first zap to automate work in this folder.'}</Text>
-              <Pressable onPress={() => (zaps.length ? (setSearch(''), setFilter('all')) : router.push('/canvas'))} style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}>
-                <Text style={styles.emptyBtnText}>{zaps.length ? 'Clear filters' : 'Create zap'}</Text>
-              </Pressable>
-            </View>}
-          </View>
-        </Animated.ScrollView>
+          </View>}
+          renderItem={({ item: workflow }) => <View style={styles.content}><WorkflowListRow onLongPress={() => { blurSearch(); toggle(workflow.id); }}
+            onMore={(x, y, w, h) => openRowMenu(workflow, anchorFor(x, y, w, h))} onPress={() => (selecting ? toggle(workflow.id) : router.push({ pathname: '/canvas', params: { workflowId: workflow.id } }))}
+            selected={selected.has(workflow.id)} selecting={selecting} workflow={workflow} /></View>}
+          showsVerticalScrollIndicator={false}
+        />
       </BlurTargetView>
 
       {/* Pinned bar like the Workflows page: actions stay put; frosted backdrop and compact title fade in on scroll. */}
@@ -257,12 +289,9 @@ export function FolderScreen() {
         </Animated.View>
         <View pointerEvents="box-none" style={[styles.content, styles.header, { marginTop: topPad }]}>
           <Animated.View pointerEvents="box-none" style={[styles.barTitleWrap, { opacity: barFade, transform: [{ translateY: barTitleY }] }]}>
-            {selecting ? null : <Pressable accessibilityLabel="Back to folders" hitSlop={8} onPress={back} style={({ pressed }) => [styles.barBack, pressed && styles.backPressed]}>
-              <IconifyIcon color={INK} name="lucide:arrow-left" size={17} />
-            </Pressable>}
             <View pointerEvents="none" style={{ flex: 1 }}>
               <Text numberOfLines={1} style={styles.barTitle}>{title}</Text>
-              <Text numberOfLines={1} style={styles.barSub}>{selecting ? `of ${shown.length} zaps` : summary}</Text>
+              <Text numberOfLines={1} style={styles.barSub}>{selecting ? `of ${shown.length} workflows` : summary}</Text>
             </View>
           </Animated.View>
           {selecting ? <View style={styles.headerActions}>
@@ -279,7 +308,7 @@ export function FolderScreen() {
               <IconifyIcon color={INK} name="lucide:ellipsis" size={18} />
             </Pressable>
           </View> : <View style={styles.headerActions}>
-            <Pressable accessibilityLabel={filter === 'all' ? 'Filter zaps' : 'Filter zaps, 1 applied'} accessibilityRole="button" onPress={() => setFilterOpen(true)}
+            <Pressable accessibilityLabel={filter === 'all' ? 'Filter workflows' : 'Filter workflows, 1 applied'} accessibilityRole="button" onPress={() => setFilterOpen(true)}
               style={({ pressed }) => [styles.circle, filter !== 'all' && styles.circleOn, pressed && styles.pressed]}>
               <IconifyIcon color={INK} name="lucide:list-filter" size={18} />
               {filter !== 'all' ? <View pointerEvents="none" style={styles.filterDot} /> : null}
@@ -293,74 +322,19 @@ export function FolderScreen() {
         </View>
       </View>
 
-      {toast ? <View pointerEvents="none" style={[styles.toast, { bottom: Math.max(insets.bottom, 16) + 12 }]}>
-        <IconifyIcon color="#FFFFFF" name="lucide:circle-check" size={16} />
-        <Text style={styles.toastText}>{toast}</Text>
-      </View> : null}
-
       {filterOpen ? <ContextMenu anchor={{ top: topPad + 52, right: 16 }} onClose={() => setFilterOpen(false)}
         items={FILTERS.map((f) => ({ label: f.label, icon: f.icon, onPress: () => setFilter(f.key) }))} checked={FILTERS.find((f) => f.key === filter)?.label} /> : null}
       {menu ? <ContextMenu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} /> : null}
 
-      {dialog?.kind === 'rename' ? <RenameModal initial={zaps.find((z) => z.id === dialog.ids[0])?.name ?? ''} onClose={() => setDialog(null)}
-        onSave={(name) => finish('Zap renamed', dialog.ids, (z) => ({ ...z, name }))} /> : null}
+      {dialog?.kind === 'rename' ? <RenameModal initial={workflows.find((workflow) => workflow.id === dialog.ids[0])?.name ?? ''} onClose={() => setDialog(null)}
+        onSave={(name) => { renameWorkflow.mutate({ id: dialog.ids[0], name }); setDialog(null); }} /> : null}
       {dialog?.kind === 'delete' ? <ConfirmDialog action="Delete" onClose={() => setDialog(null)}
         message={`${nameOf(dialog.ids)} and ${dialog.ids.length === 1 ? 'its' : 'their'} run history will be removed. This can’t be undone.`}
-        onConfirm={() => finish(`Deleted ${plural(dialog.ids.length)}`, dialog.ids, () => null)} title={dialog.ids.length === 1 ? 'Delete zap?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
+        onConfirm={() => { deleteWorkflows.mutate([...dialog.ids]); clear(); }} title={dialog.ids.length === 1 ? 'Delete workflow?' : `Delete ${plural(dialog.ids.length)}?`} /> : null}
       {dialog?.kind === 'move' ? <PickerDrawer action="Move" onClose={() => setDialog(null)} subtitle={`Move ${nameOf(dialog.ids)} to another folder.`} title="Move to folder"
-        options={FOLDER_NAMES.filter((n) => n !== folderName).map((n) => ({ key: n, label: n, icon: 'lucide:folder' as Icon }))}
-        onConfirm={(to) => finish(`Moved ${plural(dialog.ids.length)} to ${to}`, dialog.ids, () => null)} /> : null}
-      {dialog?.kind === 'owner' ? <PickerDrawer action="Change owner" initial={zaps.find((z) => z.id === dialog.ids[0])?.owner} onClose={() => setDialog(null)}
-        subtitle="The new owner can edit, turn off and delete this zap." title="Change owner"
-        options={PEOPLE.map((p) => ({ key: p.key, label: p.key, hint: p.hint, avatar: p.color }))}
-        onConfirm={(to) => finish(`Owner changed to ${to}`, dialog.ids, (z) => ({ ...z, owner: to }))} /> : null}
-      {dialog?.kind === 'copy' ? <PickerDrawer action="Copy" onClose={() => setDialog(null)} subtitle={`A copy of ${nameOf(dialog.ids)} is created as a draft.`} title="Copy to another account"
-        options={ACCOUNTS.map((a) => ({ key: a.key, label: a.key, hint: a.hint, icon: a.icon }))}
-        onConfirm={(to) => finish(`Copied ${plural(dialog.ids.length)} to ${to}`, dialog.ids)} /> : null}
+        options={folders.filter((f) => f.id !== params.id).map((f) => ({ key: f.id, label: f.name, icon: 'lucide:folder' as Icon }))}
+        onConfirm={(to) => { moveWorkflows.mutate({ ids: [...dialog.ids], folderId: to }); clear(); }} /> : null}
     </View>
-  );
-}
-
-/** Two-app stack, same as the home page workflow rows. */
-function IconStack({ icons, size = 38 }: { icons: Icon[]; size?: number }) {
-  return <View style={styles.iconStack}>
-    {icons.slice(0, 2).map((icon, i) => <View key={`${icon}-${i}`} style={[styles.appIcon, { borderRadius: size / 2, height: size, width: size }, i > 0 && { marginLeft: -9 }]}>
-      <IconifyIcon name={icon} size={Math.round(size * 0.5)} />
-    </View>)}
-  </View>;
-}
-
-export function ZapCard({ zap, selecting, selected, onPress, onLongPress, onMore }: {
-  zap: Zap; selecting: boolean; selected: boolean; onPress: () => void; onLongPress: () => void; onMore: (x: number, y: number, w: number, h: number) => void;
-}) {
-  const live = zap.status === 'live';
-  const more = useRef<View>(null);
-  return (
-    <Pressable accessibilityHint={selecting ? undefined : 'Opens the zap editor. Long press to select.'} accessibilityLabel={`${zap.name}, ${live ? 'live' : zap.status}`}
-      accessibilityRole={selecting ? 'checkbox' : 'button'} accessibilityState={selecting ? { checked: selected } : undefined}
-      delayLongPress={320} onLongPress={onLongPress} onPress={onPress}
-      style={({ pressed }) => [styles.card, selected && styles.cardOn, pressed && !selected && styles.cardPressed]}>
-      <IconStack icons={zap.icons} />
-      <View style={styles.cardCopy}>
-        <Text numberOfLines={1} style={styles.cardName}>{zap.name}</Text>
-        <View style={styles.cardMetaRow}>
-          {live ? <>
-            <View style={styles.liveDot} />
-            <Text style={styles.cardLive}>Live</Text>
-            <Text numberOfLines={1} style={styles.cardMeta}> · {zap.meta} · {zap.runs}</Text>
-          </> : <>
-            {zap.status === 'error' ? <View style={[styles.statusDot, { backgroundColor: '#D93D42' }]} /> : null}
-            <Text numberOfLines={1} style={[styles.cardMeta, zap.status === 'error' && { color: '#D93D42' }]}>{zap.meta}</Text>
-          </>}
-        </View>
-      </View>
-      {selecting
-        ? <View style={[styles.check, selected && styles.checkOn]}>{selected ? <IconifyIcon color="#FFFFFF" name="lucide:check" size={14} /> : null}</View>
-        : <Pressable accessibilityLabel={`More actions for ${zap.name}`} hitSlop={8} onPress={() => more.current?.measureInWindow((x, y, w, h) => onMore(x, y, w, h))}
-          ref={more} style={({ pressed }) => [styles.more, pressed && styles.morePressed]}>
-          <IconifyIcon color="#6E6E73" name="lucide:ellipsis-vertical" size={17} />
-        </Pressable>}
-    </Pressable>
   );
 }
 
@@ -446,11 +420,11 @@ function RenameModal({ initial, onSave, onClose }: { initial: string; onSave: (n
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalWrap}>
       <Pressable accessibilityLabel="Close" onPress={close} style={StyleSheet.absoluteFill} />
       <Animated.View accessibilityViewIsModal style={[styles.modal, { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }]}>
-        <Text accessibilityRole="header" style={styles.modalTitle}>Rename zap</Text>
+        <Text accessibilityRole="header" style={styles.modalTitle}>Rename workflow</Text>
         <View style={[styles.nameField, focused && styles.nameFieldOn]}>
           <IconifyIcon color={focused ? INK : '#9A9A9A'} name="lucide:zap" size={18} />
-          <TextInput accessibilityLabel="Zap name" autoFocus cursorColor={INK} maxLength={60} onBlur={() => setFocused(false)} onChangeText={setName} onFocus={() => setFocused(true)}
-            onSubmitEditing={submit} placeholder="Zap name" placeholderTextColor="#9A9A9A" returnKeyType="done" selectTextOnFocus selectionColor={SELECTION} style={styles.nameInput} value={name} />
+          <TextInput accessibilityLabel="Workflow name" autoFocus cursorColor={INK} maxLength={120} onBlur={() => setFocused(false)} onChangeText={setName} onFocus={() => setFocused(true)}
+            onSubmitEditing={submit} placeholder="Workflow name" placeholderTextColor="#9A9A9A" returnKeyType="done" selectTextOnFocus selectionColor={SELECTION} style={styles.nameInput} value={name} />
         </View>
         <View style={styles.modalActions}>
           <Pressable accessibilityRole="button" onPress={close} style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
@@ -466,10 +440,10 @@ function RenameModal({ initial, onSave, onClose }: { initial: string; onSave: (n
   </Modal>;
 }
 
-type PickOption = { key: string; label: string; hint?: string; icon?: Icon; avatar?: string };
+export type PickOption = { key: string; label: string; hint?: string; icon?: Icon; avatar?: string };
 
 /** Bottom drawer with a drag handle and a single-choice list. */
-function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, onClose }: {
+export function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, onClose }: {
   title: string; subtitle: string; options: PickOption[]; action: string; initial?: string; onConfirm: (key: string) => void; onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -480,7 +454,7 @@ function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, on
     Animated.spring(anim, { toValue: 1, damping: 22, stiffness: 220, mass: 0.9, useNativeDriver: NATIVE }).start();
   }, [anim]);
   const close = (then?: () => void) =>
-    Animated.timing(anim, { toValue: 0, duration: 200, easing: Easing.in(Easing.cubic), useNativeDriver: NATIVE }).start(() => { onClose(); then?.(); });
+    Animated.timing(anim, { toValue: 0, duration: 200, easing: Easing.in(Easing.cubic), useNativeDriver: NATIVE }).start(() => { then?.(); onClose(); });
   const pan = useRef(PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: (_, g) => g.dy > 4,
@@ -504,7 +478,7 @@ function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, on
         </Pressable>
       </View>
       <Text style={styles.drawerSub}>{subtitle}</Text>
-      <View style={styles.options}>
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={styles.options}>
         {options.map((o) => {
           const on = pick === o.key;
           return <Pressable accessibilityRole="radio" accessibilityState={{ checked: on }} key={o.key} onPress={() => setPick(o.key)}
@@ -518,7 +492,7 @@ function PickerDrawer({ title, subtitle, options, action, initial, onConfirm, on
             <View style={[styles.radio, on && styles.radioOn]}>{on ? <View style={styles.radioDot} /> : null}</View>
           </Pressable>;
         })}
-      </View>
+      </ScrollView>
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready} onPress={() => close(() => onConfirm(pick!))}
         style={({ pressed }) => [styles.drawerBtn, !ready && styles.primaryOff, pressed && styles.pressed]}>
         <Text style={[styles.primaryText, !ready && { color: '#9A9A9F' }]}>{action}</Text>
@@ -533,12 +507,9 @@ const styles = StyleSheet.create({
   content: { alignSelf: 'center', maxWidth: 1244, paddingHorizontal: 16, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', height: 56, justifyContent: 'space-between' },
   titleRow: { alignItems: 'center', flex: 1, flexDirection: 'row', marginRight: 130 },
-  back: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 10, paddingRight: 1, width: 34 },
-  backPressed: { backgroundColor: SURFACE },
   title: { ...t, flexShrink: 1, fontSize: 32, fontWeight: '800', letterSpacing: -1.2 },
   topBar: { left: 0, position: 'absolute', right: 0, top: 0 },
   barTitleWrap: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 4, marginRight: 12 },
-  barBack: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#EAEAEA', borderRadius: 17, borderWidth: 1, height: 34, justifyContent: 'center', marginRight: 6, paddingRight: 1, width: 34 },
   barTitle: { ...t, fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
   barSub: { ...t, color: MUTED, fontSize: 12, marginTop: 1 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
@@ -558,24 +529,6 @@ const styles = StyleSheet.create({
   sectionHead: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10, marginTop: 22, paddingHorizontal: 2 },
   sectionTitle: { ...t, fontSize: 17, fontWeight: '650' as '600', letterSpacing: -0.3 },
   sectionMeta: { ...t, color: MUTED, fontSize: 13 },
-
-  list: { gap: 8 },
-  card: { alignItems: 'center', backgroundColor: SURFACE, borderColor: 'transparent', borderRadius: 20, borderWidth: 1.5, flexDirection: 'row', gap: 12, minHeight: 72, paddingLeft: 12, paddingRight: 8, paddingVertical: 12 },
-  cardPressed: { backgroundColor: '#EFEFF1' },
-  cardOn: { backgroundColor: '#EEF3FE', borderColor: '#CBDBFB' },
-  iconStack: { alignItems: 'center', flexDirection: 'row' },
-  appIcon: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: SURFACE, borderWidth: 2, justifyContent: 'center' },
-  cardCopy: { flex: 1, minWidth: 0 },
-  cardName: { ...t, fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
-  cardMetaRow: { alignItems: 'center', flexDirection: 'row', marginTop: 5 },
-  cardMeta: { ...t, color: MUTED, flexShrink: 1, fontSize: 12 },
-  cardLive: { color: '#2F8F57', fontFamily: Fonts.sans, fontSize: 12, fontWeight: '600' },
-  liveDot: { backgroundColor: '#38A867', borderColor: '#DDF3E5', borderRadius: 5, borderWidth: 2, height: 10, marginRight: 5, width: 10 },
-  statusDot: { borderRadius: 3, height: 6, marginRight: 6, width: 6 },
-  more: { alignItems: 'center', borderRadius: 16, height: 32, justifyContent: 'center', width: 32 },
-  morePressed: { backgroundColor: 'rgba(17,17,17,0.06)' },
-  check: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#C9C9CF', borderRadius: 12, borderWidth: 1.5, height: 24, justifyContent: 'center', marginRight: 6, width: 24 },
-  checkOn: { backgroundColor: ACCENT, borderColor: ACCENT },
 
   toast: {
     alignItems: 'center', alignSelf: 'center', backgroundColor: '#1D1D1F', borderRadius: 20, flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 11, position: 'absolute',
@@ -631,7 +584,7 @@ const styles = StyleSheet.create({
   drawerClose: { alignItems: 'center', backgroundColor: SURFACE, borderRadius: 17, height: 34, justifyContent: 'center', width: 34 },
   drawerSub: { ...t, color: MUTED, fontSize: 14, lineHeight: 20, marginBottom: 12, marginTop: 2 },
   drawerBtn: { alignItems: 'center', backgroundColor: '#25262B', borderRadius: 28, height: 54, justifyContent: 'center', marginTop: 14 },
-  options: { gap: 4 },
+  options: { gap: 4, maxHeight: 360 },
   option: { alignItems: 'center', borderRadius: 18, flexDirection: 'row', gap: 12, paddingHorizontal: 10, paddingVertical: 10 },
   optionOn: { backgroundColor: SURFACE },
   optionPressed: { backgroundColor: '#FAFAFA' },

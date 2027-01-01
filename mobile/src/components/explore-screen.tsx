@@ -1,8 +1,8 @@
-import { ComponentRef, RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { ComponentRef, RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, BackHandler, Easing, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -10,6 +10,7 @@ import { useAuth } from '@/auth/auth-context';
 import { AiMark } from '@/components/ai-mark';
 
 import { BOTTOM_NAV_SPACE, BottomNav } from '@/components/bottom-nav';
+import { useSavedTemplates } from '@/components/saved-templates-store';
 import { Template, TemplateCard } from '@/components/template-card';
 import { IconifyIcon } from '@/components/iconify-icon';
 import { Fonts } from '@/constants/theme';
@@ -68,7 +69,7 @@ const tintFor = (sectionKey: string, id: string | undefined, index: number) => {
   return TINTS[(slot - 1 + sectionKey.length) % TINTS.length];
 };
 
-const ALL = SECTIONS.map((section) => ({ ...section, templates: section.templates.map((card, i) => ({ ...card, tint: tintFor(section.key, card.id, i) })) }));
+export const ALL = SECTIONS.map((section) => ({ ...section, templates: section.templates.map((card, i) => ({ ...card, tint: tintFor(section.key, card.id, i) })) }));
 
 export function ExploreScreen() {
   const insets = useSafeAreaInsets();
@@ -84,6 +85,7 @@ export function ExploreScreen() {
   const barFade = scrollY.interpolate({ inputRange: [22, 52], outputRange: [0, 1], extrapolate: 'clamp' });
   const barTitleY = scrollY.interpolate({ inputRange: [22, 52], outputRange: [6, 0], extrapolate: 'clamp' });
   const [search, setSearch] = useState('');
+  const saved = useSavedTemplates().length;
   const [focused, setFocused] = useState(false);
   const [notice, setNotice] = useState('');
   const searchRef = useRef<TextInput>(null);
@@ -105,13 +107,14 @@ export function ExploreScreen() {
     const sub = Keyboard.addListener('keyboardDidHide', () => { searchRef.current?.blur(); setFocused(false); });
     return () => sub.remove();
   }, []);
-  useEffect(() => {
+  // Only while Explore is on screen, so back from a screen pushed on top (Saved, template details) returns here.
+  useFocusEffect(useCallback(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (search) { setSearch(''); return true; }
       router.replace('/dashboard'); return true;
     });
     return () => sub.remove();
-  }, [search]);
+  }, [search]));
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 2400);
@@ -126,7 +129,6 @@ export function ExploreScreen() {
       .filter(({ card, section }) => `${card.title} ${card.description} ${section}`.toLowerCase().includes(needle) && !seen.has(card.id) && seen.add(card.id));
   }, [needle]);
   const initials = user?.name?.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
-  const start = (title: string) => setNotice(`Starting “${title}”`);
 
   return (
     <View onTouchStart={blurInputs} style={styles.screen}>
@@ -154,7 +156,7 @@ export function ExploreScreen() {
               <Text style={styles.sectionTitle}>{results.length ? `${results.length} results` : 'Results'}</Text>
             </View>
             {results.length ? <View style={styles.results}>
-              {results.map(({ card }) => <TemplateCard card={card} key={card.id} onStart={start} width={Math.min(contentWidth, 520)} />)}
+              {results.map(({ card }) => <TemplateCard card={card} key={card.id} width={Math.min(contentWidth, 520)} />)}
             </View> : <View style={styles.empty}>
               <View style={styles.emptyIcon}><IconifyIcon color={INK} name="lucide:search-x" size={22} /></View>
               <Text style={styles.emptyTitle}>No templates found</Text>
@@ -174,7 +176,7 @@ export function ExploreScreen() {
               </View>
               <ScrollView contentContainerStyle={[styles.track, { paddingHorizontal: gutter + Math.max(0, (width - 1244) / 2) }]} decelerationRate="fast" horizontal
                 showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 14}>
-                {section.templates.map((card) => <TemplateCard card={card} dark={section.key === 'featured' && card.id === 'f1'} key={card.id} onStart={start} width={cardWidth} />)}
+                {section.templates.map((card) => <TemplateCard card={card} dark={section.key === 'featured' && card.id === 'f1'} key={card.id} width={cardWidth} />)}
               </ScrollView>
             </View>)}
           </>}
@@ -203,8 +205,8 @@ export function ExploreScreen() {
             <Text numberOfLines={1} style={styles.barSub}>{needle ? `${results.length} results` : 'Templates and ideas'}</Text>
           </Animated.View>
           <View style={styles.headerActions}>
-            <Pressable accessibilityLabel="Search templates" accessibilityRole="button" onPress={() => searchRef.current?.focus()} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
-              <IconifyIcon color={INK} name="lucide:search" size={17} />
+            <Pressable accessibilityLabel={saved ? `Saved templates, ${saved}` : 'Saved templates'} accessibilityRole="button" onPress={() => router.push('/saved-templates')} style={({ pressed }) => [styles.circle, pressed && styles.pressed]}>
+              <IconifyIcon color={INK} name="lucide:bookmark" size={17} />
             </Pressable>
             <Pressable accessibilityLabel="Open settings" accessibilityRole="button" onPress={() => router.push('/settings')} style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}>
               {user?.avatarUrl && !avatarFailed
