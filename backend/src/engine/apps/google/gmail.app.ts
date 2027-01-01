@@ -101,7 +101,6 @@ export const gmailApp: AppDefinition = {
       name: 'New Email',
       description: 'Triggers when a new email is received.',
       inputFields: [
-        { key: 'query', label: 'Search', type: 'string', placeholder: 'from:boss@example.com subject:invoice', helpText: 'Any Gmail search query. Leave empty for every new email.' },
         { key: 'labelId', label: 'Label', type: 'select', default: 'INBOX', dynamicOptions: 'labels' },
         { key: 'hasAttachment', label: 'Only emails with attachments', type: 'boolean', default: false },
       ],

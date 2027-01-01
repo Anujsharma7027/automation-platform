@@ -283,7 +283,7 @@ export function StepConfigDrawer({ app, role, stepNumber, value, issue, sources,
         setMenu(null);
       }} />
   </ScrollView>
-  : screen === 'configure' && operation ? <ScrollView ref={scrollRef} contentContainerStyle={[styles.nContent, floatAction && { paddingBottom: 72 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+  : screen === 'configure' && operation ? <ScrollView ref={scrollRef} contentContainerStyle={[styles.nContent, floatAction && !kbOpen && { paddingBottom: 72 }, kbOpen && { paddingBottom: 8 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
     <View collapsable={false} ref={scrollInner} style={{ gap: 16 }}>
     {isSheetsAppend ? <>{(['destination', 'data'] as const).map((section) => <GoogleSheetsAppendRowConfig key={section}
       connectionId={value.connectionId}
