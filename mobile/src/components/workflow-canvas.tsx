@@ -1154,7 +1154,7 @@ export function WorkflowCanvas({ showGmailConnection = false, workflowId }: { sh
     return path.nodes.slice(0, Math.max(index, 0)).flatMap((n, position): MappingSource[] => {
       const sample = stepDrafts[n.key]?.sample;
       if (!sample) return [];
-      return [{ label: position === 0 ? `${n.label} (trigger)` : n.label, prefix: position === 0 ? 'trigger' : `steps.${n.key}`, sample }];
+      return [{ label: position === 0 ? `${n.label} (trigger)` : n.label, prefix: position === 0 ? 'trigger' : `steps.${n.key}`, sample, icon: n.icon, step: position + 1 }];
     });
   };
 

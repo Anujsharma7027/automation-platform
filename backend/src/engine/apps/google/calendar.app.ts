@@ -56,7 +56,7 @@ export const calendarApp: AppDefinition = {
       key: 'new_event',
       type: 'polling',
       name: 'New Event',
-      description: 'Triggers when an event is created in a calendar.',
+      description: 'Triggers when a new event is created.',
       inputFields: [calendarField, { key: 'search', label: 'Search', type: 'string', helpText: 'Only events containing this text.' }],
       sample: { id: 'abc123', summary: 'Team sync', start: '2025-01-02T10:00:00Z', end: '2025-01-02T10:30:00Z', organizer_email: 'you@example.com', attendee_emails: ['ada@example.com'], html_link: 'https://calendar.google.com/…' },
       async poll(context) {
@@ -77,7 +77,7 @@ export const calendarApp: AppDefinition = {
     {
       key: 'create_event',
       name: 'Create Detailed Event',
-      description: 'Creates an event in a calendar.',
+      description: 'Creates a new calendar event.',
       inputFields: [
         calendarField,
         { key: 'summary', label: 'Title', type: 'string', required: true },

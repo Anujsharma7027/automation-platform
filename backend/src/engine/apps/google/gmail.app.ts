@@ -99,7 +99,7 @@ export const gmailApp: AppDefinition = {
       key: 'new_email',
       type: 'polling',
       name: 'New Email',
-      description: 'Triggers when a new email arrives (optionally matching a Gmail search).',
+      description: 'Triggers when a new email is received.',
       inputFields: [
         { key: 'query', label: 'Search', type: 'string', placeholder: 'from:boss@example.com subject:invoice', helpText: 'Any Gmail search query. Leave empty for every new email.' },
         { key: 'labelId', label: 'Label', type: 'select', default: 'INBOX', dynamicOptions: 'labels' },
@@ -113,7 +113,7 @@ export const gmailApp: AppDefinition = {
     {
       key: 'send_email',
       name: 'Send Email',
-      description: 'Sends an email from the connected Gmail account.',
+      description: 'Sends an email from your Gmail account.',
       inputFields: [
         { key: 'to', label: 'To', type: 'string', required: true, helpText: 'Comma-separated addresses.' },
         { key: 'cc', label: 'Cc', type: 'string' },
